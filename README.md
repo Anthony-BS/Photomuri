@@ -16,7 +16,7 @@ The app is free to use. If it makes your day easier, voluntary donations help su
 - macOS 15.0 or later.
 - Xcode 27 for the current source project. Older Xcode versions have not been verified.
 
-Current app version: **1.0, build 5**.
+Current app version: **1.0.1, build 6**.
 
 ## Features
 
