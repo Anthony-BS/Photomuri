@@ -1,0 +1,124 @@
+name: Release Photomuri
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (e.g. v1.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish macOS Release
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select latest installed Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swiftc --version
+
+      - name: Build Photomuri (Release, arm64)
+        run: |
+          xcodebuild \
+            -project Photomuri.xcodeproj \
+            -scheme Photomuri \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath /tmp/PhotomuriReleaseBuild \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Verify app bundle and read version
+        id: app_info
+        run: |
+          APP_PATH="/tmp/PhotomuriReleaseBuild/Build/Products/Release/Photomuri.app"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          VERSION=$(defaults read "$APP_PATH/Contents/Info.plist" CFBundleShortVersionString)
+          BUILD=$(defaults read "$APP_PATH/Contents/Info.plist" CFBundleVersion)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "Built Photomuri $VERSION (build $BUILD)"
+
+      - name: Run core verification tests
+        run: |
+          mkdir -p /tmp/PhotomuriTests
+          APP_PATH="/tmp/PhotomuriReleaseBuild/Build/Products/Release/Photomuri.app"
+
+          swiftc -Onone Models/MediaModels.swift Core/PresetStore.swift \
+            Tests/PresetStoreTests.swift -o /tmp/PhotomuriTests/presets
+          /tmp/PhotomuriTests/presets
+
+          swiftc -Onone Core/RenameTemplateParser.swift Core/RenameTemplateValidator.swift \
+            Tests/RenameTemplateTests.swift -o /tmp/PhotomuriTests/rename
+          /tmp/PhotomuriTests/rename
+
+          swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
+            Core/PresetStore.swift Core/TimeZoneCatalog.swift \
+            Tests/TimeZoneFeatureTests.swift -o /tmp/PhotomuriTests/tzfeature
+          /tmp/PhotomuriTests/tzfeature Resources/TimeZoneCities.json
+
+          swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
+            Core/RenameTemplateParser.swift Core/RenameTemplateValidator.swift \
+            Core/TimeZoneCatalog.swift Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift \
+            Tests/StabilityFixesTests.swift -o /tmp/PhotomuriTests/stability
+          /tmp/PhotomuriTests/stability "$APP_PATH" Resources/TimeZoneCities.json
+
+      - name: Package ZIP and SHA-256 checksum
+        id: package
+        run: |
+          VERSION="${{ steps.app_info.outputs.version }}"
+          BUILD="${{ steps.app_info.outputs.build }}"
+          ZIP_NAME="Photomuri-${VERSION}-build${BUILD}.zip"
+          SHA_NAME="${ZIP_NAME}.sha256"
+
+          mkdir -p Distribution
+          ditto /tmp/PhotomuriReleaseBuild/Build/Products/Release/Photomuri.app Distribution/Photomuri.app
+          ditto -c -k --sequesterRsrc --keepParent Distribution/Photomuri.app "Distribution/${ZIP_NAME}"
+          (cd Distribution && shasum -a 256 "${ZIP_NAME}" > "${SHA_NAME}")
+
+          echo "zip_path=Distribution/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=Distribution/${SHA_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh Distribution/
+          cat "Distribution/${SHA_NAME}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${{ steps.app_info.outputs.version }}"
+          BUILD="${{ steps.app_info.outputs.build }}"
+          ZIP_PATH="${{ steps.package.outputs.zip_path }}"
+          SHA_PATH="${{ steps.package.outputs.sha_path }}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" "$SHA_PATH" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" "$SHA_PATH" \
+              --title "Photomuri ${VERSION} (build ${BUILD})" \
+              --generate-notes
+          fi
