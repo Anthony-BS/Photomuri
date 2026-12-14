@@ -16,7 +16,7 @@ The app is free to use. If it makes your day easier, voluntary donations help su
 - macOS 15.0 or later.
 - Xcode 27 for the current source project. Older Xcode versions have not been verified.
 
-Current app version: **1.0.1, build 6**.
+Current app version: **1.0.2, build 7**.
 
 ## Features
 
@@ -25,7 +25,7 @@ Current app version: **1.0.1, build 6**.
 - **Sort into Subfolders by Format:** enabled by default (`JPG`, `HEIC`, `PNG`, `TIFF`, `RAW`, `VIDEO`, etc.), even for rename-only runs. Turn it off to rename or update files directly inside the working folder without creating format subfolders.
 - **Time zones:** review recorded offsets, choose another region, and control daylight saving time. City and country search uses a bundled catalog; time-zone rules come from macOS.
 - **Metadata updates:** optionally update supported photo (including `JPG`, `HEIC`/`HEIF`/`HIF`, `AVIF`, `PNG`, `TIFF`, `WebP`, `GIF`, `JXL`), RAW, and video metadata to match a selected time zone. Formats without embedded-write support (`BMP`, `MKV`, `AVI`, `SRF`, etc.) use XMP sidecars.
-- **Convert Image:** create separate `HEIC` or `AVIF` files inside a `HEIC` or `AVIF` subfolder of the working folder (even when **Sort into Subfolders by Format** is off). Includes a **Convert only JPEG** option (on by default); turn it off to convert all supported still image formats. Shots already in the target format, RAW-only shots, and videos are skipped. Conversion does not replace your source images.
+- **Convert Image:** create separate `HEIC` or `AVIF` files inside a `HEIC` or `AVIF` subfolder of the working folder (even when **Sort into Subfolders by Format** is off). Includes a **Convert only JPEG** option (on by default); turn it off to convert all supported still image formats. Converted files automatically match their filesystem creation and modification dates to the EXIF capture time (including time-zone overrides when enabled, or the source file date when EXIF is absent). Shots already in the target format, RAW-only shots, and videos are skipped. Conversion does not replace your source images.
 - **Preserve Originals:** leave source media unchanged in the working folder and process copies instead.
 - **Performance:** independently set Rename/Metadata and Convert workers using text fields or up/down arrows. Each defaults to 4 and is limited to 1 through the active CPU count. When time-zone review is off and no videos require photo anchors, still images use fast parallel native Apple ImageIO analysis.
 - **Presets:** save reusable settings (including **Convert only JPEG** and **Sort into Subfolders by Format**) while keeping your last-used configuration between launches.

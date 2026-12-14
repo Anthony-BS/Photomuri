@@ -243,7 +243,7 @@ struct StageOneAnalyzer {
             private let lock = NSLock()
             var next = 0
             var completed = 0
-            var resolved: [String: (WallClockDateTime, String)] = [:]
+            var resolved: [String: (WallClockDateTime, Date?, String)] = [:]
             var fallback: [URL] = []
             func claim(limit: Int) -> Int? {
                 lock.lock(); defer { lock.unlock() }
@@ -251,10 +251,10 @@ struct StageOneAnalyzer {
                 defer { next += 1 }
                 return next
             }
-            func store(key: String, wallClock: WallClockDateTime, detail: String,
+            func store(key: String, wallClock: WallClockDateTime, instant: Date?, detail: String,
                        progressState: AnalysisProgressReporter, cap: Int) {
                 lock.lock()
-                resolved[key] = (wallClock, detail)
+                resolved[key] = (wallClock, instant, detail)
                 completed += 1
                 let count = completed
                 lock.unlock()
@@ -280,11 +280,12 @@ struct StageOneAnalyzer {
                         if cancellationToken?.isCancelled == true { return }
                         autoreleasepool {
                             let url = stillURLs[index]
-                            if let (wallClock, rawText) = Self.readImageIOWallClock(from: url) {
+                            if let (wallClock, instant, detailText) = Self.readImageIOCaptureTime(from: url) {
                                 box.store(
                                     key: MediaPathKey.normalized(url),
                                     wallClock: wallClock,
-                                    detail: "ImageIO DateTimeOriginal: \(rawText)",
+                                    instant: instant,
+                                    detail: detailText,
                                     progressState: progressState,
                                     cap: maxReportBeforeDone
                                 )
@@ -316,7 +317,7 @@ struct StageOneAnalyzer {
         for (index, fileURL) in fileURLs.enumerated() {
             try cancellationToken?.check()
             let key = pathKey(fileURL)
-            if let (wallClock, detail) = box.resolved[key],
+            if let (wallClock, instant, detail) = box.resolved[key],
                let kind = mediaKind(for: fileURL.pathExtension) {
                 mediaItems.append(MediaItem(
                     sourceURL: fileURL,
@@ -325,7 +326,8 @@ struct StageOneAnalyzer {
                     kind: kind,
                     captureDate: wallClock.date(in: calendar),
                     captureWallClock: wallClock,
-                    captureDateDetails: "Capture time source: ImageIO (fast)\n\(detail)"
+                    captureDateDetails: "Capture time source: ImageIO (fast)\n\(detail)",
+                    captureInstant: instant
                 ))
             } else if let item = makeMediaItem(
                 from: fileURL,
@@ -373,25 +375,109 @@ struct StageOneAnalyzer {
         )
     }
 
-    private nonisolated static func readImageIOWallClock(from url: URL) -> (WallClockDateTime, String)? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+    private nonisolated static func readImageIOCaptureTime(from url: URL) -> (WallClockDateTime, Date?, String)? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary? else {
             return nil
         }
-        if let exif = properties[kCGImagePropertyExifDictionary] as? NSDictionary {
+
+        let exif = properties[kCGImagePropertyExifDictionary] as? NSDictionary
+        let tiff = properties[kCGImagePropertyTIFFDictionary] as? NSDictionary
+
+        func resolveOffset(preferredKeys: [CFString], rawDate: String) -> (Int?, String?) {
+            if let exif {
+                for key in preferredKeys {
+                    if let rawOffset = exif[key] as? String {
+                        let trimmed = rawOffset.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let seconds = parseOffsetSeconds(trimmed) {
+                            return (seconds, trimmed)
+                        }
+                    }
+                }
+            }
+            if let suffixSeconds = extractOffsetSuffixSeconds(from: rawDate) {
+                return (suffixSeconds, nil)
+            }
+            return (nil, nil)
+        }
+
+        if let exif {
             if let original = exif[kCGImagePropertyExifDateTimeOriginal] as? String,
                let parsed = WallClockDateTime.parse(original) {
-                return (parsed, original)
+                let (offsetSeconds, offsetText) = resolveOffset(
+                    preferredKeys: [
+                        kCGImagePropertyExifOffsetTimeOriginal,
+                        kCGImagePropertyExifOffsetTimeDigitized,
+                        kCGImagePropertyExifOffsetTime
+                    ],
+                    rawDate: original
+                )
+                let instant = offsetSeconds.flatMap { parsed.absoluteDate(sourceOffsetSeconds: $0) }
+                let detail = offsetText.map { "ImageIO DateTimeOriginal: \(original) (Offset: \($0))" }
+                    ?? "ImageIO DateTimeOriginal: \(original)"
+                return (parsed, instant, detail)
             }
             if let digitized = exif[kCGImagePropertyExifDateTimeDigitized] as? String,
                let parsed = WallClockDateTime.parse(digitized) {
-                return (parsed, digitized)
+                let (offsetSeconds, offsetText) = resolveOffset(
+                    preferredKeys: [
+                        kCGImagePropertyExifOffsetTimeDigitized,
+                        kCGImagePropertyExifOffsetTimeOriginal,
+                        kCGImagePropertyExifOffsetTime
+                    ],
+                    rawDate: digitized
+                )
+                let instant = offsetSeconds.flatMap { parsed.absoluteDate(sourceOffsetSeconds: $0) }
+                let detail = offsetText.map { "ImageIO DateTimeDigitized: \(digitized) (Offset: \($0))" }
+                    ?? "ImageIO DateTimeDigitized: \(digitized)"
+                return (parsed, instant, detail)
             }
         }
-        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? NSDictionary,
+        if let tiff,
            let dateTime = tiff[kCGImagePropertyTIFFDateTime] as? String,
            let parsed = WallClockDateTime.parse(dateTime) {
-            return (parsed, dateTime)
+            let (offsetSeconds, offsetText) = resolveOffset(
+                preferredKeys: [
+                    kCGImagePropertyExifOffsetTime,
+                    kCGImagePropertyExifOffsetTimeOriginal
+                ],
+                rawDate: dateTime
+            )
+            let instant = offsetSeconds.flatMap { parsed.absoluteDate(sourceOffsetSeconds: $0) }
+            let detail = offsetText.map { "ImageIO TIFF DateTime: \(dateTime) (Offset: \($0))" }
+                ?? "ImageIO TIFF DateTime: \(dateTime)"
+            return (parsed, instant, detail)
+        }
+        return nil
+    }
+
+    private nonisolated static func parseOffsetSeconds(_ value: String) -> Int? {
+        if value == "Z" || value == "z" { return 0 }
+        let compact = value.replacingOccurrences(of: ":", with: "")
+        guard compact.count == 5,
+              let signChar = compact.first,
+              signChar == "+" || signChar == "-",
+              let hours = Int(compact.dropFirst().prefix(2)),
+              let minutes = Int(compact.suffix(2)),
+              (0...23).contains(hours),
+              (0...59).contains(minutes) else {
+            return nil
+        }
+        let sign = signChar == "-" ? -1 : 1
+        return sign * ((hours * 60 + minutes) * 60)
+    }
+
+    private nonisolated static func extractOffsetSuffixSeconds(from value: String) -> Int? {
+        let bytes = Array(value.utf8)
+        let n = bytes.count
+        guard n >= 1 else { return nil }
+        if bytes[n - 1] == 90 { return 0 } // 'Z'
+        if n >= 6 && (bytes[n - 6] == 43 || bytes[n - 6] == 45) && bytes[n - 3] == 58 {
+            return parseOffsetSeconds(String(decoding: bytes[(n - 6)..<n], as: UTF8.self))
+        }
+        if n >= 5 && (bytes[n - 5] == 43 || bytes[n - 5] == 45) {
+            return parseOffsetSeconds(String(decoding: bytes[(n - 5)..<n], as: UTF8.self))
         }
         return nil
     }
@@ -513,8 +599,8 @@ struct StageOneAnalyzer {
 
         // ExifTool covers photos, RAW files and videos. ImageIO and file dates
         // remain safe fallbacks when metadata is missing or ExifTool cannot run.
-        let imageWallClock = imageCaptureWallClock(from: url, kind: kind)
-        if let imageWallClock {
+        if kind != .video,
+           let (imageWallClock, imageInstant, _) = Self.readImageIOCaptureTime(from: url) {
             return MediaItem(
                 sourceURL: url,
                 originalStem: url.deletingPathExtension().lastPathComponent,
@@ -523,7 +609,7 @@ struct StageOneAnalyzer {
                 captureDate: imageWallClock.date(in: calendar),
                 captureWallClock: imageWallClock,
                 captureDateDetails: "Capture time source: ImageIO\n" + metadataDetails,
-                captureInstant: captureInstant
+                captureInstant: captureInstant ?? imageInstant
             )
         }
 
@@ -1332,56 +1418,6 @@ struct StageOneAnalyzer {
             return Int.max
         }
         return abs(first.number - second.number)
-    }
-    
-    private func imageCaptureWallClock(
-        from url: URL,
-        kind: MediaKind
-    ) -> WallClockDateTime? {
-        guard kind != .video,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(
-                source,
-                0,
-                nil
-              ) as NSDictionary? else {
-            return nil
-        }
-        
-        var dateTexts: [String] = []
-        
-        if let exif = properties[
-            kCGImagePropertyExifDictionary
-        ] as? NSDictionary {
-            if let original = exif[
-                kCGImagePropertyExifDateTimeOriginal
-            ] as? String {
-                dateTexts.append(original)
-            }
-            
-            if let digitized = exif[
-                kCGImagePropertyExifDateTimeDigitized
-            ] as? String {
-                dateTexts.append(digitized)
-            }
-        }
-        
-        if let tiff = properties[
-            kCGImagePropertyTIFFDictionary
-        ] as? NSDictionary,
-           let dateTime = tiff[
-            kCGImagePropertyTIFFDateTime
-           ] as? String {
-            dateTexts.append(dateTime)
-        }
-        
-        for dateText in dateTexts {
-            if let wallClock = parseMetadataWallClock(dateText) {
-                return wallClock
-            }
-        }
-        
-        return nil
     }
     
     private func parseMetadataWallClock(_ value: String) -> WallClockDateTime? {

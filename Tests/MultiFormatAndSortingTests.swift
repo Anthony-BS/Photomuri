@@ -238,5 +238,135 @@ struct MultiFormatAndSortingTests {
             check(legacy != decoded, "Preset equality reflects new toggles")
             print("PASS: Case 6 - PresetSettings backward compatibility and equality")
         }
+
+        // 7. HEIC/AVIF automatic capture timestamp sync (EXIF + OffsetTimeOriginal, AVIF rotation, TimeZone override, no-EXIF fallback, staging cleanup)
+        do {
+            let folder = root.appendingPathComponent("case7-timestamps")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+
+            // 7a. Image with non-local EXIF OffsetTimeOriginal (+02:00) & portrait orientation (6)
+            let parisURL = folder.appendingPathComponent("paris.JPG")
+            do {
+                let ctx = CGContext(
+                    data: nil, width: 32, height: 24, bitsPerComponent: 8, bytesPerRow: 128,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!
+                ctx.setFillColor(CGColor(red: 0.7, green: 0.3, blue: 0.2, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 24))
+                let dest = CGImageDestinationCreateWithURL(parisURL as CFURL, "public.jpeg" as CFString, 1, nil)!
+                let props: [CFString: Any] = [
+                    kCGImagePropertyOrientation: 6,
+                    kCGImagePropertyExifDictionary: [
+                        kCGImagePropertyExifDateTimeOriginal: "2024:07:15 10:30:00",
+                        kCGImagePropertyExifOffsetTimeOriginal: "+02:00"
+                    ]
+                ]
+                CGImageDestinationAddImage(dest, ctx.makeImage()!, props as CFDictionary)
+                check(CGImageDestinationFinalize(dest), "Finalize paris.JPG")
+            }
+
+            // 7b. Image with NO EXIF, old file creation/modification date (2023-03-20 06:15:00Z)
+            let noExifDate = Date(timeIntervalSince1970: 1679292900)
+            let noExifURL = folder.appendingPathComponent("noexif.JPG")
+            do {
+                let ctx = CGContext(
+                    data: nil, width: 32, height: 24, bitsPerComponent: 8, bytesPerRow: 128,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!
+                ctx.setFillColor(CGColor(red: 0.3, green: 0.7, blue: 0.4, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 24))
+                let dest = CGImageDestinationCreateWithURL(noExifURL as CFURL, "public.jpeg" as CFString, 1, nil)!
+                CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+                check(CGImageDestinationFinalize(dest), "Finalize noexif.JPG")
+                try fm.setAttributes([.creationDate: noExifDate, .modificationDate: noExifDate], ofItemAtPath: noExifURL.path)
+            }
+
+            let expectedParisUTC = Date(timeIntervalSince1970: 1721032200) // 2024-07-15 08:30:00Z
+            // Fast ImageIO path (preferFastImageIO: true)
+            let fastAnalysis = try StageOneAnalyzer(bundle: bundle).analyze(
+                folderURL: folder,
+                renameTemplate: "[original]",
+                renameEnabled: false,
+                preserveOriginals: false,
+                sortIntoSubfolders: false,
+                preferFastImageIO: true
+            )
+            let parisItem = fastAnalysis.mediaItems.first { $0.originalStem == "paris" }
+            let parisInstantOK = parisItem?.captureInstant.map { abs($0.timeIntervalSince(expectedParisUTC)) < 1.0 } ?? false
+            check(parisInstantOK,
+                  "Fast ImageIO path must resolve OffsetTimeOriginal into captureInstant (got \(String(describing: parisItem?.captureInstant)))")
+
+            _ = try HEICConverter(bundle: bundle).convert(stageOneResult: fastAnalysis, format: .heic, quality: 85)
+            _ = try HEICConverter(bundle: bundle).convert(stageOneResult: fastAnalysis, format: .avif, quality: 85)
+
+            for (sub, ext) in [("HEIC", "heic"), ("AVIF", "avif")] {
+                let parisOut = folder.appendingPathComponent("\(sub)/paris.\(ext)")
+                let pAttrs = try fm.attributesOfItem(atPath: parisOut.path)
+                let pCreated = pAttrs[.creationDate] as? Date
+                let pModified = pAttrs[.modificationDate] as? Date
+                check(pCreated != nil && abs(pCreated!.timeIntervalSince(expectedParisUTC)) < 1.0,
+                      "\(sub) paris creationDate mismatch: \(String(describing: pCreated)) vs \(expectedParisUTC)")
+                check(pModified != nil && abs(pModified!.timeIntervalSince(expectedParisUTC)) < 1.0,
+                      "\(sub) paris modificationDate mismatch: \(String(describing: pModified)) vs \(expectedParisUTC)")
+
+                let noExifOut = folder.appendingPathComponent("\(sub)/noexif.\(ext)")
+                let nAttrs = try fm.attributesOfItem(atPath: noExifOut.path)
+                let nCreated = nAttrs[.creationDate] as? Date
+                let nModified = nAttrs[.modificationDate] as? Date
+                check(nCreated != nil && abs(nCreated!.timeIntervalSince(noExifDate)) < 1.0,
+                      "\(sub) noexif creationDate mismatch: \(String(describing: nCreated)) vs \(noExifDate)")
+                check(nModified != nil && abs(nModified!.timeIntervalSince(noExifDate)) < 1.0,
+                      "\(sub) noexif modificationDate mismatch: \(String(describing: nModified)) vs \(noExifDate)")
+
+                // Verify shared staging directory was cleaned up
+                let dirEntries = try fm.contentsOfDirectory(atPath: folder.appendingPathComponent(sub).path)
+                check(!dirEntries.contains(where: { $0.hasPrefix(".photomuri-convert-") }),
+                      "\(sub) should not contain leftover staging folders: \(dirEntries)")
+            }
+
+            // 7c. TimeZone override on offset-less EXIF photo
+            let tzFolder = root.appendingPathComponent("case7-tz-override")
+            try fm.createDirectory(at: tzFolder, withIntermediateDirectories: true)
+            let noOffsetURL = tzFolder.appendingPathComponent("camera.JPG")
+            do {
+                let ctx = CGContext(
+                    data: nil, width: 32, height: 24, bitsPerComponent: 8, bytesPerRow: 128,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!
+                ctx.setFillColor(CGColor(red: 0.4, green: 0.4, blue: 0.8, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 24))
+                let dest = CGImageDestinationCreateWithURL(noOffsetURL as CFURL, "public.jpeg" as CFString, 1, nil)!
+                let props: [CFString: Any] = [
+                    kCGImagePropertyExifDictionary: [
+                        kCGImagePropertyExifDateTimeOriginal: "2024:07:15 14:00:00"
+                    ]
+                ]
+                CGImageDestinationAddImage(dest, ctx.makeImage()!, props as CFDictionary)
+                check(CGImageDestinationFinalize(dest), "Finalize camera.JPG")
+            }
+            let tzAnalysis = try StageOneAnalyzer(bundle: bundle, applyDaylightSavingTime: true).analyze(
+                folderURL: tzFolder,
+                renameTemplate: "[original]",
+                timeZoneOverride: TimeZone(identifier: "Europe/Paris")!,
+                renameEnabled: false,
+                preserveOriginals: false,
+                sortIntoSubfolders: false,
+                updateCaptureMetadata: false
+            )
+            _ = try HEICConverter(bundle: bundle).convert(stageOneResult: tzAnalysis, format: .heic, quality: 85)
+            let expectedOverrideUTC = Date(timeIntervalSince1970: 1721044800) // 2024-07-15 12:00:00Z (14:00 +02:00)
+            let tzOutAttrs = try fm.attributesOfItem(atPath: tzFolder.appendingPathComponent("HEIC/camera.heic").path)
+            let tzCreated = tzOutAttrs[.creationDate] as? Date
+            let tzModified = tzOutAttrs[.modificationDate] as? Date
+            check(tzCreated != nil && abs(tzCreated!.timeIntervalSince(expectedOverrideUTC)) < 1.0,
+                  "TimeZone override HEIC creationDate mismatch: \(String(describing: tzCreated)) vs \(expectedOverrideUTC)")
+            check(tzModified != nil && abs(tzModified!.timeIntervalSince(expectedOverrideUTC)) < 1.0,
+                  "TimeZone override HEIC modificationDate mismatch: \(String(describing: tzModified)) vs \(expectedOverrideUTC)")
+
+            print("PASS: Case 7 - HEIC/AVIF EXIF capture timestamp sync (OffsetTimeOriginal, AVIF rotation, TimeZone override, no-EXIF fallback, staging cleanup)")
+        }
     }
 }

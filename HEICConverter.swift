@@ -61,6 +61,7 @@ struct HEICConverter {
     private struct ConversionItem {
         let inputURL: URL
         let outputURL: URL
+        let captureTimestamp: Date
     }
 
     private let fileManager: FileManager
@@ -93,6 +94,13 @@ struct HEICConverter {
         try cancellationToken?.check()
         guard (1...100).contains(quality) else {
             throw HEICConverterError.invalidQuality
+        }
+
+        let targetTimeZone = stageOneResult.timeZoneOverrideIdentifier.flatMap {
+            CaptureTimeZonePolicy(
+                identifier: $0,
+                applyDaylightSavingTime: stageOneResult.applyDaylightSavingTime
+            )
         }
 
         let planByMediaID = Dictionary(
@@ -130,7 +138,11 @@ struct HEICConverter {
             conversionItems.append(
                 ConversionItem(
                     inputURL: inputURL,
-                    outputURL: outputURL
+                    outputURL: outputURL,
+                    captureTimestamp: Self.resolvedTimestamp(
+                        for: selectedItem,
+                        targetTimeZone: targetTimeZone
+                    )
                 )
             )
         }
@@ -164,6 +176,33 @@ struct HEICConverter {
         }
 
         let state = ConversionState(total: total, progress: progress)
+
+        // Create one shared private staging folder per output directory instead of
+        // per-file mkdir/rmdir to avoid APFS directory lock contention on large batches,
+        // while still containing any private ImageIO temporary files on rollback.
+        var stagingByOutputDir: [String: URL] = [:]
+        var createdStagingDirs: [URL] = []
+        do {
+            for directory in outputDirectories {
+                let staging = directory.appendingPathComponent(
+                    ".photomuri-convert-\(UUID().uuidString)",
+                    isDirectory: true
+                )
+                guard Darwin.mkdir(staging.path, S_IRWXU) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                stagingByOutputDir[pathKey(directory)] = staging
+                createdStagingDirs.append(staging)
+                state.record(staging)
+            }
+        } catch {
+            for dir in createdStagingDirs {
+                try? fileManager.removeItem(at: dir)
+            }
+            throw HEICConverterError.cannotWriteOutput(format.folderName)
+        }
+
+        let stagingLookup = stagingByOutputDir
         let group = DispatchGroup()
         let queue = DispatchQueue(label: "com.byastra.photomuri.image-workers", qos: .userInitiated, attributes: .concurrent)
         let items = conversionItems
@@ -183,24 +222,16 @@ struct HEICConverter {
                     do {
                         try autoreleasepool {
                             if cancelled() { throw WorkCancellationError.cancelled }
-                            // ImageIO may create additional private temporary files
-                            // on interrupted encoding. Own the entire staging folder
-                            // so none of those partial files escape rollback.
-                            let staging = item.outputURL.deletingLastPathComponent().appendingPathComponent(
-                                ".photomuri-convert-\(UUID().uuidString)", isDirectory: true)
-                            guard Darwin.mkdir(staging.path, S_IRWXU) == 0 else {
-                                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                            }
-                            state.record(staging)
-                            let temporary = staging.appendingPathComponent("output.\(format.fileExtension)")
+                            let staging = stagingLookup[worker.pathKey(item.outputURL.deletingLastPathComponent())]!
+                            let temporary = staging.appendingPathComponent("output-\(index)-\(UUID().uuidString).\(format.fileExtension)")
                             try worker.convertOne(inputURL: item.inputURL, outputURL: temporary,
                                 format: format, quality: quality, rotationSession: rotationSession, cancelled: cancelled)
                             if cancelled() { throw WorkCancellationError.cancelled }
+                            worker.applyCaptureTimestamp(item.captureTimestamp, to: temporary)
                             // Do not overwrite a destination created since preflight.
                             // Only paths actually published by us enter rollback.
                             try worker.fileManager.moveItem(at: temporary, to: item.outputURL)
                             state.record(item.outputURL, published: true)
-                            try worker.fileManager.removeItem(at: staging)
                             if cancelled() { throw WorkCancellationError.cancelled }
                             state.finish()
                         }
@@ -230,6 +261,10 @@ struct HEICConverter {
             if !cleanupErrors.isEmpty { throw HEICConverterError.rollbackFailed(cleanupErrors.joined(separator: " / ")) }
             if failure is WorkCancellationError { throw HEICConverterError.cancelled(removedCount: state.publishedCount) }
             throw failure
+        }
+
+        for dir in createdStagingDirs where fileManager.fileExists(atPath: dir.path) {
+            try? fileManager.removeItem(at: dir)
         }
 
         return StageThreeResult(
@@ -278,9 +313,13 @@ struct HEICConverter {
         cancelled: () -> Bool
     ) throws {
         if cancelled() { throw WorkCancellationError.cancelled }
+        let sourceOptions = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false
+        ] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(
             inputURL as CFURL,
-            nil
+            sourceOptions
         ) else {
             throw HEICConverterError.cannotOpenSource(
                 inputURL.lastPathComponent
@@ -428,6 +467,40 @@ struct HEICConverter {
         var artifacts: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
         var publishedCount: Int { lock.lock(); defer { lock.unlock() }; return published }
         var peak: Int { lock.lock(); defer { lock.unlock() }; return highest }
+    }
+
+    private static func resolvedTimestamp(
+        for item: MediaItem,
+        targetTimeZone: CaptureTimeZonePolicy?
+    ) -> Date {
+        if let instant = item.captureInstant {
+            return instant
+        }
+        if let targetTimeZone,
+           let wallClock = item.captureWallClock,
+           let absolute = targetTimeZone.absoluteDate(from: wallClock.dateComponents) {
+            return absolute
+        }
+        return item.captureDate
+    }
+
+    private func applyCaptureTimestamp(_ date: Date, to url: URL) {
+        do {
+            try fileManager.setAttributes(
+                [
+                    .creationDate: date,
+                    .modificationDate: date
+                ],
+                ofItemAtPath: url.path
+            )
+        } catch {
+            // Non-APFS or network volumes (e.g. SMB/exFAT) may reject birth-time
+            // updates; fall back to modificationDate alone without failing conversion.
+            try? fileManager.setAttributes(
+                [.modificationDate: date],
+                ofItemAtPath: url.path
+            )
+        }
     }
 
     private func pathKey(_ url: URL) -> String {
