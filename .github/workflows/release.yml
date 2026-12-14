@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -35,6 +35,18 @@ jobs:
           xcodebuild -version
           swiftc --version
 
+      - name: Normalize Xcode project format for CI runner
+        run: |
+          python3 -c '
+          import re, pathlib
+          p = pathlib.Path("Photomuri.xcodeproj/project.pbxproj")
+          text = p.read_text()
+          match = re.search(r"objectVersion = (\d+);", text)
+          if match and int(match.group(1)) > 77:
+              print(f"Normalizing objectVersion {match.group(1)} -> 77 for CI Xcode compatibility")
+              p.write_text(re.sub(r"objectVersion = \d+;", "objectVersion = 77;", text, count=1))
+          '
+
       - name: Build Photomuri (Release, arm64)
         run: |
           xcodebuild \
@@ -43,6 +55,7 @@ jobs:
             -configuration Release \
             -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath /tmp/PhotomuriReleaseBuild \
+            ARCHS=arm64 \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
