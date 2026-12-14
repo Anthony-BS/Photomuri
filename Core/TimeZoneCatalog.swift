@@ -75,8 +75,20 @@ enum TimeZoneCatalog {
         return records
     }()
 
-    static var entries: [TimeZoneCatalogEntry] { group(cities.filter(\.representative)) }
-    static var allEntries: [TimeZoneCatalogEntry] { group(cities) }
+    static let entries: [TimeZoneCatalogEntry] = group(cities.filter(\.representative))
+    static let allEntries: [TimeZoneCatalogEntry] = group(cities)
+    private static let allEntriesByIdentifier: [String: TimeZoneCatalogEntry] = Dictionary(
+        uniqueKeysWithValues: allEntries.map { ($0.identifier, $0) }
+    )
+    private static let normalizedCityTerms: [String: [String]] = Dictionary(
+        uniqueKeysWithValues: cities.map { city in
+            (city.id, ([city.english, city.korean, city.identifier] + city.aliases).map(normalized))
+        }
+    )
+
+    static func entry(for identifier: String) -> TimeZoneCatalogEntry? {
+        allEntriesByIdentifier[identifier]
+    }
 
     static func search(_ text: String, in records: [TimeZoneCity] = cities) -> [TimeZoneCatalogEntry] {
         let query = normalized(text)
@@ -93,8 +105,8 @@ enum TimeZoneCatalog {
         }
         return grouped.map { seconds, cities in
             TimeZoneOffsetGroup(seconds: seconds, locations: cities.sorted {
-                let left = displayPriority.firstIndex(of: $0.english) ?? Int.max
-                let right = displayPriority.firstIndex(of: $1.english) ?? Int.max
+                let left = displayPriorityIndex[$0.english] ?? Int.max
+                let right = displayPriorityIndex[$1.english] ?? Int.max
                 if left != right { return left < right }
                 if $0.representative != $1.representative { return $0.representative }
                 return $0.english < $1.english
@@ -111,6 +123,10 @@ enum TimeZoneCatalog {
         "Athens", "Helsinki", "Cairo", "Johannesburg", "Istanbul", "Moscow", "Riyadh",
         "Dubai", "Baku", "Tbilisi", "New Delhi", "Mumbai", "Colombo", "Kathmandu"
     ]
+
+    private static let displayPriorityIndex: [String: Int] = Dictionary(
+        uniqueKeysWithValues: displayPriority.enumerated().map { ($1, $0) }
+    )
 
     /// English/Korean region names are bundled with macOS; no network lookup.
     /// Common short names are aliases, not additional country/time-zone rules.
@@ -152,7 +168,13 @@ enum TimeZoneCatalog {
         let partialCountries = query.count >= 2 ? Set(countrySearchTerms.compactMap { code, names in
             names.contains { $0.count > 2 && $0.contains(query) } ? code : nil
         }) : []
-        return records.filter { $0.matches(query) || partialCountries.contains($0.country) }
+        return records.filter { city in
+            if partialCountries.contains(city.country) { return true }
+            if let cachedTerms = normalizedCityTerms[city.id] {
+                return cachedTerms.contains { $0.contains(query) }
+            }
+            return city.matches(query)
+        }
     }
 
     nonisolated static func normalized(_ text: String) -> String {
@@ -165,6 +187,9 @@ enum TimeZoneCatalog {
     static func group(_ records: [TimeZoneCity]) -> [TimeZoneCatalogEntry] {
         Dictionary(grouping: records, by: \.identifier).map { identifier, cities in
             TimeZoneCatalogEntry(identifier: identifier, locations: cities.sorted {
+                let left = displayPriorityIndex[$0.english] ?? Int.max
+                let right = displayPriorityIndex[$1.english] ?? Int.max
+                if left != right { return left < right }
                 if $0.representative != $1.representative { return $0.representative }
                 return $0.english < $1.english
             })
@@ -172,10 +197,33 @@ enum TimeZoneCatalog {
     }
 
     static func cityExamples(forOffset offset: Int, on date: Date) -> String {
-        entries.filter { $0.offset(on: date, applyDST: true) == offset }
-            .flatMap { entry in
-                let star = entry.policy(applyDST: true)?.isDSTApplied(on: date) == true ? "*" : ""
-                return entry.locations.map { $0.english + star }
-            }.prefix(4).joined(separator: ", ")
+        let matching = cities.filter {
+            $0.representative && CaptureTimeZonePolicy(identifier: $0.identifier, applyDaylightSavingTime: true)?.offsetSeconds(on: date) == offset
+        }.sorted {
+            let left = displayPriorityIndex[$0.english] ?? Int.max
+            let right = displayPriorityIndex[$1.english] ?? Int.max
+            if left != right { return left < right }
+            return $0.english < $1.english
+        }
+        return matching.prefix(4).map { city in
+            let star = CaptureTimeZonePolicy(identifier: city.identifier, applyDaylightSavingTime: true)?.isDSTApplied(on: date) == true ? "*" : ""
+            return city.english + star
+        }.joined(separator: ", ")
+    }
+
+    static func suggestedIdentifier(forOffset offset: Int, on date: Date) -> String? {
+        if TimeZone.current.secondsFromGMT(for: date) == offset {
+            return TimeZone.current.identifier
+        }
+        let matching = cities.filter {
+            CaptureTimeZonePolicy(identifier: $0.identifier, applyDaylightSavingTime: true)?.offsetSeconds(on: date) == offset
+        }.sorted {
+            let left = displayPriorityIndex[$0.english] ?? Int.max
+            let right = displayPriorityIndex[$1.english] ?? Int.max
+            if left != right { return left < right }
+            if $0.representative != $1.representative { return $0.representative }
+            return $0.english < $1.english
+        }
+        return matching.first?.identifier
     }
 }

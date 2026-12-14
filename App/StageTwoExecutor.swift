@@ -49,36 +49,44 @@ struct WorkSafetyPreflight {
         preserveOriginals: Bool,
         updateCaptureMetadata: Bool,
         createEfficientVersion: Bool,
+        efficientFormat: EfficientImageFormat = .heic,
+        convertOnlyJPEG: Bool = true,
         cancellationToken: WorkCancellationToken? = nil
     ) throws -> WorkSafetyPreflightResult {
         try cancellationToken?.check()
 
         try verifyWriteAccess(to: workFolderURL)
 
-        let allBytes = try stageOneResult.mediaItems.reduce(Int64(0)) {
-            partial, item in
-            try cancellationToken?.check()
-            return partial + (try fileSize(at: item.sourceURL))
-        }
-
         let metadataNeedsCopy = updateCaptureMetadata &&
         stageOneResult.timeZoneOverrideIdentifier != nil
-        let stageTwoBytes = (preserveOriginals || metadataNeedsCopy)
-        ? allBytes
-        : 0
+        let stageTwoBytes: Int64
+        if preserveOriginals || metadataNeedsCopy {
+            stageTwoBytes = try stageOneResult.mediaItems.reduce(Int64(0)) {
+                partial, item in
+                try cancellationToken?.check()
+                return partial + (try fileSize(at: item.sourceURL))
+            }
+        } else {
+            stageTwoBytes = 0
+        }
 
         var conversionBytes: Int64 = 0
         if createEfficientVersion {
             for shot in stageOneResult.shots {
                 try cancellationToken?.check()
-                if let jpeg = shot.items.first(where: { $0.kind == .jpeg }) {
-                    conversionBytes += try fileSize(at: jpeg.sourceURL)
+                if let candidate = shot.conversionCandidate(
+                    for: efficientFormat,
+                    convertOnlyJPEG: convertOnlyJPEG
+                ) {
+                    conversionBytes += try fileSize(at: candidate.sourceURL)
                 }
             }
         }
 
         let estimatedBytes = stageTwoBytes + conversionBytes
-        let safetyMargin = max(Int64(256 * 1_024 * 1_024), estimatedBytes / 10)
+        let safetyMargin = estimatedBytes > 0
+            ? max(Int64(256 * 1_024 * 1_024), estimatedBytes / 10)
+            : 0
         let requiredBytes = estimatedBytes + safetyMargin
         let availableBytes = try availableCapacity(at: workFolderURL)
         guard availableBytes >= requiredBytes else {
@@ -207,8 +215,29 @@ struct StageTwoExecutor {
             )
         }
 
-        let items = stageOneResult.renamePlan.filter {
-            pathKey($0.mediaItem.sourceURL) != pathKey($0.destinationURL)
+        let targetTimeZone = updateCaptureMetadata
+        ? stageOneResult.timeZoneOverrideIdentifier.flatMap {
+            CaptureTimeZonePolicy(identifier: $0,
+                                  applyDaylightSavingTime: stageOneResult.applyDaylightSavingTime)
+        }
+        : nil
+        if updateCaptureMetadata,
+           stageOneResult.timeZoneOverrideIdentifier != nil,
+           targetTimeZone == nil {
+            throw StageTwoExecutorError.metadataUpdateFailed(
+                "Cannot reload the selected time zone."
+            )
+        }
+
+        let items: [RenamePlanItem]
+        if targetTimeZone != nil {
+            // Even when source == destination (e.g., Sort into Subfolders is off
+            // and filename didn't change), metadata still needs to be updated.
+            items = stageOneResult.renamePlan
+        } else {
+            items = stageOneResult.renamePlan.filter {
+                pathKey($0.mediaItem.sourceURL) != pathKey($0.destinationURL)
+            }
         }
         progress?(0, items.count)
         guard !items.isEmpty else {
@@ -232,21 +261,8 @@ struct StageTwoExecutor {
         }
 
         let renamedCount = items.filter(\.shouldRename).count
-        let skippedRenameCount = items.count - renamedCount
+        let skippedRenameCount = stageOneResult.renamePlan.count - renamedCount
 
-        let targetTimeZone = updateCaptureMetadata
-        ? stageOneResult.timeZoneOverrideIdentifier.flatMap {
-            CaptureTimeZonePolicy(identifier: $0,
-                                  applyDaylightSavingTime: stageOneResult.applyDaylightSavingTime)
-        }
-        : nil
-        if updateCaptureMetadata,
-           stageOneResult.timeZoneOverrideIdentifier != nil,
-           targetTimeZone == nil {
-            throw StageTwoExecutorError.metadataUpdateFailed(
-                "Cannot reload the selected time zone."
-            )
-        }
         if targetTimeZone != nil { try preflightMetadataArtifacts(items) }
 
         if preserveOriginals {
@@ -326,8 +342,53 @@ struct StageTwoExecutor {
         cancellationToken: WorkCancellationToken?,
         progress: ProgressHandler?
     ) throws -> StageTwoResult {
-        var staged: [StagedItem] = []
         let state = WorkState(total: items.count, progress: progress)
+
+        // Fast direct-move path: when no metadata write is requested and no source
+        // path overlaps any destination path (e.g., sorting into subfolders or
+        // non-overlapping in-place renames), move once directly across workers.
+        if targetTimeZone == nil {
+            let destinationKeys = Set(items.map { pathKey($0.destinationURL) })
+            let hasPathOverlap = items.contains { destinationKeys.contains(pathKey($0.mediaItem.sourceURL)) }
+            if !hasPathOverlap {
+                do {
+                    try runWorkers(state: state, metadata: false, cancellationToken: cancellationToken) {
+                        index, _, manager, cancelled in
+                        let item = items[index]
+                        try manager.moveItem(at: item.mediaItem.sourceURL, to: item.destinationURL)
+                        state.recordDirectMove(from: item.mediaItem.sourceURL, to: item.destinationURL)
+                        if cancelled() { throw WorkCancellationError.cancelled }
+                        state.finish(metadata: false)
+                    }
+                    try cancellationToken?.check()
+                } catch {
+                    var rollbackErrors: [String] = []
+                    for (source, destination) in state.directMoves.reversed() {
+                        if fileManager.fileExists(atPath: destination.path) && !fileManager.fileExists(atPath: source.path) {
+                            do { try fileManager.moveItem(at: destination, to: source) }
+                            catch { rollbackErrors.append(error.localizedDescription) }
+                        }
+                    }
+                    if !rollbackErrors.isEmpty {
+                        throw StageTwoExecutorError.rollbackFailed(rollbackErrors.joined(separator: " / "))
+                    }
+                    if error is WorkCancellationError {
+                        throw StageTwoExecutorError.cancelled(rolledBackCount: state.directMoves.count)
+                    }
+                    throw normalized(error)
+                }
+                return StageTwoResult(
+                    classifiedCount: items.count,
+                    renamedCount: renamedCount,
+                    copiedCount: 0,
+                    metadataUpdatedCount: 0,
+                    skippedCount: skippedCount
+                )
+            }
+        }
+
+        var staged: [StagedItem] = []
+        staged.reserveCapacity(items.count)
 
         do {
             for item in items {
@@ -345,10 +406,20 @@ struct StageTwoExecutor {
                 index, session, manager, cancelled in
                 let stagedItem = stagedItems[index]
                 if let targetTimeZone {
-                    // 원본 임시본은 모든 메타데이터 쓰기가 끝날 때까지 보관합니다.
-                    try writeProcessedCopy(from: stagedItem.temporaryURL, to: stagedItem.planItem.destinationURL,
-                        item: stagedItem.planItem.mediaItem, targetTimeZone: targetTimeZone, session: session!,
-                        manager: manager, state: state, cancelled: cancelled)
+                    if metadataSidecar(for: stagedItem.planItem.destinationURL, item: stagedItem.planItem.mediaItem) != nil {
+                        // Sidecar-only formats (e.g. MKV/AVI/SRF/BMP) keep media bytes unchanged:
+                        // move directly instead of copying multi-GB files, then write XMP sidecar.
+                        try manager.moveItem(at: stagedItem.temporaryURL, to: stagedItem.planItem.destinationURL)
+                        state.recordDirectMove(from: stagedItem.temporaryURL, to: stagedItem.planItem.destinationURL)
+                        try updateMetadata(at: stagedItem.planItem.destinationURL, item: stagedItem.planItem.mediaItem,
+                                           targetTimeZone: targetTimeZone, session: session!, manager: manager,
+                                           state: state, cancelled: cancelled)
+                    } else {
+                        // 원본 임시본은 모든 메타데이터 쓰기가 끝날 때까지 보관합니다.
+                        try writeProcessedCopy(from: stagedItem.temporaryURL, to: stagedItem.planItem.destinationURL,
+                            item: stagedItem.planItem.mediaItem, targetTimeZone: targetTimeZone, session: session!,
+                            manager: manager, state: state, cancelled: cancelled)
+                    }
                 } else {
                     try manager.moveItem(
                         at: stagedItem.temporaryURL,
@@ -364,7 +435,7 @@ struct StageTwoExecutor {
             let rollbackErrors = rollback(
                 staged: staged,
                 createdURLs: state.artifacts,
-                sidecarURLs: [],
+                directMoves: state.directMoves,
                 metadataWasUpdated: targetTimeZone != nil
             )
             if !rollbackErrors.isEmpty {
@@ -413,7 +484,7 @@ struct StageTwoExecutor {
             // XMP export. Keep their existing routing/publication semantics.
             try copyForProcessing(from: source, to: destination, manager: manager, state: state)
             try updateMetadata(at: destination, item: item, targetTimeZone: targetTimeZone,
-                               session: session, state: state, cancelled: cancelled)
+                               session: session, manager: manager, state: state, cancelled: cancelled)
             return
         }
         let directory = destination.deletingLastPathComponent().appendingPathComponent(".media-organizer-\(UUID())")
@@ -425,8 +496,8 @@ struct StageTwoExecutor {
         let output = directory.appendingPathComponent("output").appendingPathExtension(item.fileExtension)
         do {
             if cancelled() { throw WorkCancellationError.cancelled }
-            let values = metadataValues(wallClockDate: item.captureDate, captureInstant: item.captureInstant,
-                                        targetTimeZone: targetTimeZone)
+            let values = metadataValues(wallClockDate: item.captureDate, wallClock: item.captureWallClock,
+                                        captureInstant: item.captureInstant, targetTimeZone: targetTimeZone)
             let tags = item.kind == .video ? videoMetadataArguments(values) : imageMetadataArguments(values)
             let result = try session.run(arguments: ["-o", output.path] + tags + [source.path],
                 stage: "2/3 metadata export", filenames: [item.sourceURL.lastPathComponent], cancelled: cancelled)
@@ -461,6 +532,12 @@ struct StageTwoExecutor {
         guard Darwin.fcopyfile(input.fileDescriptor, target.fileDescriptor, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
+        // Clear user immutable flag (Finder Locked) if copied from a locked source,
+        // otherwise subsequent setAttributes, moveItem, or rollback removeItem will fail.
+        var st = stat()
+        if Darwin.fstat(target.fileDescriptor, &st) == 0, (st.st_flags & UInt32(UF_IMMUTABLE)) != 0 {
+            _ = Darwin.fchflags(target.fileDescriptor, st.st_flags & ~UInt32(UF_IMMUTABLE))
+        }
         var attributes: [FileAttributeKey: Any] = [:]
         if let date = sourceAttributes[.creationDate] { attributes[.creationDate] = date }
         if let date = outputAttributes[.modificationDate] { attributes[.modificationDate] = date }
@@ -480,29 +557,39 @@ struct StageTwoExecutor {
         item: MediaItem,
         targetTimeZone: CaptureTimeZonePolicy,
         session: ExifToolSession,
+        manager: FileManager,
         state: WorkState,
         cancelled: () -> Bool
     ) throws {
         let values = metadataValues(
             wallClockDate: item.captureDate,
+            wallClock: item.captureWallClock,
             captureInstant: item.captureInstant,
             targetTimeZone: targetTimeZone
         )
         var arguments: [String] = []
         let sidecarURL = metadataSidecar(for: url, item: item)
-        let temporarySidecar = sidecarURL.map { makeTemporaryURL(beside: $0, fileExtension: "xmp") }
+        let temporarySidecar = sidecarURL.map { makeTemporaryURL(beside: $0, fileExtension: "xmp", manager: manager) }
         if let temporarySidecar { state.record(temporarySidecar) }
         let toolTemporary = URL(fileURLWithPath: url.path + "_exiftool_tmp")
-        guard !fileManager.fileExists(atPath: toolTemporary.path) else {
+        guard !manager.fileExists(atPath: toolTemporary.path) else {
             throw StageTwoExecutorError.destinationBecameOccupied(toolTemporary.lastPathComponent)
         }
         state.record(toolTemporary)
 
         switch item.kind {
-        case .jpeg:
+        case .jpeg, .heic, .avif, .png, .tiff, .webp, .gif, .jxl:
             arguments.append("-overwrite_original_in_place")
             arguments += imageMetadataArguments(values)
             arguments.append(url.path)
+        case .bmp:
+            let xmpURL = temporarySidecar!
+            arguments += [
+                "-o", xmpURL.path,
+                "-XMP-exif:DateTimeOriginal=\(values.isoValue)",
+                "-XMP-xmp:CreateDate=\(values.isoValue)",
+                url.path
+            ]
         case .raw:
             if Self.directlyWritableRAWExtensions.contains(
                 item.fileExtension.lowercased()
@@ -547,7 +634,7 @@ struct StageTwoExecutor {
             )
         }
         if let sidecarURL, let temporarySidecar {
-            try FileManager().moveItem(at: temporarySidecar, to: sidecarURL)
+            try manager.moveItem(at: temporarySidecar, to: sidecarURL)
             state.record(sidecarURL)
         }
     }
@@ -576,16 +663,29 @@ struct StageTwoExecutor {
 
     private func metadataValues(
         wallClockDate: Date,
+        wallClock: WallClockDateTime? = nil,
         captureInstant: Date?,
         targetTimeZone: CaptureTimeZonePolicy
     ) -> MetadataValues {
-        var localCalendar = Calendar(identifier: .gregorian)
-        localCalendar.locale = Locale(identifier: "en_US_POSIX")
-        localCalendar.timeZone = .current
-        let components = localCalendar.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second],
-            from: wallClockDate
-        )
+        let components: DateComponents
+        if let wallClock {
+            components = DateComponents(
+                year: wallClock.year,
+                month: wallClock.month,
+                day: wallClock.day,
+                hour: wallClock.hour,
+                minute: wallClock.minute,
+                second: wallClock.second
+            )
+        } else {
+            var localCalendar = Calendar(identifier: .gregorian)
+            localCalendar.locale = Locale(identifier: "en_US_POSIX")
+            localCalendar.timeZone = .current
+            components = localCalendar.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second],
+                from: wallClockDate
+            )
+        }
 
         let absoluteDate = captureInstant ?? targetTimeZone.absoluteDate(from: components) ?? wallClockDate
         let effectiveOffset = targetTimeZone.offsetSeconds(on: absoluteDate)
@@ -626,6 +726,7 @@ struct StageTwoExecutor {
         private let progress: ProgressHandler?
         private var next = 0
         private var urls: [URL] = []
+        private var movedPairs: [(URL, URL)] = []
         private var count = 0
         private var updated = 0
         private var failure: Error?
@@ -639,6 +740,10 @@ struct StageTwoExecutor {
             return next
         }
         func record(_ url: URL) { lock.lock(); defer { lock.unlock() }; urls.append(url) }
+        func recordDirectMove(from source: URL, to destination: URL) {
+            lock.lock(); defer { lock.unlock() }
+            movedPairs.append((source, destination))
+        }
         func fail(_ error: Error) {
             lock.lock(); defer { lock.unlock() }
             if failure == nil { failure = error }
@@ -651,6 +756,7 @@ struct StageTwoExecutor {
             progress?(count, total)
         }
         var artifacts: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
+        var directMoves: [(URL, URL)] { lock.lock(); defer { lock.unlock() }; return movedPairs }
         var completed: Int { lock.lock(); defer { lock.unlock() }; return count }
         var metadataCount: Int { lock.lock(); defer { lock.unlock() }; return updated }
         var error: Error? { lock.lock(); defer { lock.unlock() }; return failure }
@@ -660,7 +766,7 @@ struct StageTwoExecutor {
         state: WorkState, metadata: Bool, cancellationToken: WorkCancellationToken?,
         body: @escaping (Int, ExifToolSession?, FileManager, () -> Bool) throws -> Void
     ) throws {
-        let toolURL = bundle.url(forResource: "exiftool", withExtension: nil, subdirectory: "ExifTool")
+        let toolURL = ExifToolBundleLocator.locate(in: bundle, fileManager: fileManager)?.executableURL
         if metadata && toolURL == nil { throw StageTwoExecutorError.exifToolUnavailable }
         let group = DispatchGroup()
         let queue = DispatchQueue(label: "com.byastra.photomuri.file-workers", qos: .userInitiated, attributes: .concurrent)
@@ -709,7 +815,10 @@ struct StageTwoExecutor {
 
     private func metadataSidecar(for url: URL, item: MediaItem) -> URL? {
         switch item.kind {
-        case .jpeg: return nil
+        case .jpeg, .heic, .avif, .png, .tiff, .webp, .gif, .jxl:
+            return nil
+        case .bmp:
+            return url.deletingPathExtension().appendingPathExtension("xmp")
         case .raw:
             return Self.directlyWritableRAWExtensions.contains(item.fileExtension.lowercased())
                 ? nil : url.deletingPathExtension().appendingPathExtension("xmp")
@@ -773,12 +882,19 @@ struct StageTwoExecutor {
     private func rollback(
         staged: [StagedItem],
         createdURLs: [URL],
-        sidecarURLs: [URL],
+        directMoves: [(URL, URL)],
         metadataWasUpdated: Bool
     ) -> [String] {
         var errors: [String] = []
+        // Restore any moved-without-copy items (e.g. sidecar-only media) back to their temporary staging path.
+        for (temporary, destination) in directMoves.reversed() {
+            if fileManager.fileExists(atPath: destination.path) && !fileManager.fileExists(atPath: temporary.path) {
+                do { try fileManager.moveItem(at: destination, to: temporary) }
+                catch { errors.append(error.localizedDescription) }
+            }
+        }
         if metadataWasUpdated {
-            errors.append(contentsOf: removeCreatedFiles(createdURLs + sidecarURLs))
+            errors.append(contentsOf: removeCreatedFiles(createdURLs))
         } else {
             // Vacate every completed destination before restoring any original
             // name. This also makes cyclic/swap rename plans safe to roll back.
@@ -815,14 +931,16 @@ struct StageTwoExecutor {
 
     private func makeTemporaryURL(
         beside sourceURL: URL,
-        fileExtension: String
+        fileExtension: String,
+        manager: FileManager? = nil
     ) -> URL {
+        let fm = manager ?? fileManager
         let folder = sourceURL.deletingLastPathComponent()
         while true {
             let candidate = folder.appendingPathComponent(
                 ".media-organizer-\(UUID().uuidString).\(fileExtension)"
             )
-            if !fileManager.fileExists(atPath: candidate.path) { return candidate }
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
         }
     }
 
@@ -833,10 +951,7 @@ struct StageTwoExecutor {
     }
 
     private func pathKey(_ url: URL) -> String {
-        url.standardizedFileURL.path.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: .current
-        )
+        MediaPathKey.normalized(url)
     }
 
     private struct MetadataValues {
@@ -955,8 +1070,9 @@ final class ExifToolSession {
                 let deadline = ProcessInfo.processInfo.systemUptime + timeout
 
                 func parse(_ pending: inout Data, collected: inout Data, status: inout Int32?, isOutput: Bool) throws {
-                    while let newline = pending.firstIndex(of: 10) {
-                        let bytes = pending[..<newline]
+                    var cursor = pending.startIndex
+                    while let newline = pending[cursor...].firstIndex(of: 10) {
+                        let bytes = pending[cursor..<newline]
                         let line = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines)
                         if line.hasPrefix(marker) {
                             guard let value = Int32(line.dropFirst(marker.count)) else {
@@ -969,7 +1085,10 @@ final class ExifToolSession {
                         } else {
                             collected.append(bytes); collected.append(10)
                         }
-                        pending.removeSubrange(...newline)
+                        cursor = pending.index(after: newline)
+                    }
+                    if cursor > pending.startIndex {
+                        pending.removeSubrange(pending.startIndex..<cursor)
                     }
                     guard pending.count + collected.count <= 16 * 1024 * 1024 else {
                         throw NSError(domain: "Photomuri.ExifToolSession", code: 3,
@@ -977,6 +1096,7 @@ final class ExifToolSession {
                     }
                 }
 
+                var buffer = [UInt8](repeating: 0, count: 64 * 1024)
                 while !(receivedReady && stdoutStatus != nil && stderrStatus != nil) {
                     if cancelled() { throw WorkCancellationError.cancelled }
                     if ProcessInfo.processInfo.systemUptime >= deadline {
@@ -1003,14 +1123,13 @@ final class ExifToolSession {
                         }
                     }
                     for index in 0...1 where descriptors[index].revents != 0 {
-                        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
                         let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptors[index].fd, $0.baseAddress, $0.count) }
                         if count > 0 {
                             if index == 0 {
-                                pendingOut.append(contentsOf: buffer.prefix(count))
+                                pendingOut.append(buffer, count: count)
                                 try parse(&pendingOut, collected: &stdout, status: &stdoutStatus, isOutput: true)
                             } else {
-                                pendingError.append(contentsOf: buffer.prefix(count))
+                                pendingError.append(buffer, count: count)
                                 try parse(&pendingError, collected: &stderr, status: &stderrStatus, isOutput: false)
                             }
                         } else if count == 0 {
@@ -1172,12 +1291,15 @@ enum ExifToolProcessRunner {
                 if code == EINTR { continue }
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
             }
-            let chunk = Data(buffer.prefix(count))
-            output.append(chunk)
-            pending.append(chunk)
-            while let newline = pending.firstIndex(of: 10) {
-                receive(String(decoding: pending[..<newline], as: UTF8.self))
-                pending.removeSubrange(...newline)
+            output.append(buffer, count: count)
+            pending.append(buffer, count: count)
+            var cursor = pending.startIndex
+            while let newline = pending[cursor...].firstIndex(of: 10) {
+                receive(String(decoding: pending[cursor..<newline], as: UTF8.self))
+                cursor = pending.index(after: newline)
+            }
+            if cursor > pending.startIndex {
+                pending.removeSubrange(pending.startIndex..<cursor)
             }
         }
         if !pending.isEmpty { receive(String(decoding: pending, as: UTF8.self)) }

@@ -82,10 +82,330 @@ enum WorkCancellationError: LocalizedError {
     }
 }
 
+enum EfficientImageFormat: String, CaseIterable, Identifiable {
+    case heic
+    case avif
+
+    var id: String { rawValue }
+    var displayName: String { rawValue.uppercased() }
+    var typeIdentifier: String {
+        switch self {
+        case .heic: return "public.heic"
+        case .avif: return "public.avif"
+        }
+    }
+    var folderName: String { displayName }
+    var fileExtension: String { rawValue }
+    var targetMediaKind: MediaKind {
+        switch self {
+        case .heic: return .heic
+        case .avif: return .avif
+        }
+    }
+}
+
 enum MediaKind: String, Codable, CaseIterable {
     case jpeg
+    case heic
+    case avif
+    case png
+    case tiff
+    case webp
+    case gif
+    case jxl
+    case bmp
     case raw
     case video
+
+    var isStillImage: Bool {
+        self != .raw && self != .video
+    }
+
+    var isImage: Bool {
+        self != .video
+    }
+
+    var classificationFolderName: String {
+        switch self {
+        case .jpeg: return "JPG"
+        case .heic: return "HEIC"
+        case .avif: return "AVIF"
+        case .png: return "PNG"
+        case .tiff: return "TIFF"
+        case .webp: return "WEBP"
+        case .gif: return "GIF"
+        case .jxl: return "JXL"
+        case .bmp: return "BMP"
+        case .raw: return "RAW"
+        case .video: return "VIDEO"
+        }
+    }
+
+    /// Lower value means higher fidelity when selecting one conversion source from a multi-image shot.
+    var conversionSourcePriority: Int {
+        switch self {
+        case .tiff: return 0
+        case .png: return 1
+        case .jxl: return 2
+        case .jpeg: return 3
+        case .heic: return 4
+        case .avif: return 5
+        case .webp: return 6
+        case .bmp: return 7
+        case .gif: return 8
+        case .raw: return 9
+        case .video: return 10
+        }
+    }
+}
+
+/// Shared bundled ExifTool executable and Perl library locator.
+nonisolated enum ExifToolBundleLocator {
+    struct Locations {
+        let executableURL: URL
+        let libraryURL: URL
+    }
+
+    static func locate(in bundle: Bundle = .main, fileManager: FileManager = .default) -> Locations? {
+        guard let executableURL = bundle.url(
+            forResource: "exiftool",
+            withExtension: nil,
+            subdirectory: "ExifTool"
+        ) else {
+            return nil
+        }
+        let libraryURL = executableURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("lib", isDirectory: true)
+        guard fileManager.fileExists(atPath: libraryURL.path) else {
+            return nil
+        }
+        return Locations(executableURL: executableURL, libraryURL: libraryURL)
+    }
+}
+
+/// Consistent case- and canonical-normalization key matching macOS APFS
+/// case-insensitive filename semantics without stripping distinct diacritics.
+nonisolated enum MediaPathKey {
+    static func normalized(_ url: URL) -> String {
+        url.standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    static func normalizedStem(_ stem: String) -> String {
+        stem.precomposedStringWithCanonicalMapping.lowercased()
+    }
+}
+
+/// Time-zone-independent local wall-clock capture time (YYYY-MM-DD HH:mm:ss.nnn).
+/// Avoids Foundation DateFormatter / Mac-local-DST gaps (e.g. spring-forward hours)
+/// when representing capture-location wall-clock timestamps.
+nonisolated struct WallClockDateTime: Hashable, Codable, Comparable, Sendable {
+    let year: Int
+    let month: Int
+    let day: Int
+    let hour: Int
+    let minute: Int
+    let second: Int
+    let nanosecond: Int
+
+    init(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        nanosecond: Int = 0
+    ) {
+        self.year = year
+        self.month = month
+        self.day = day
+        self.hour = hour
+        self.minute = minute
+        self.second = second
+        self.nanosecond = nanosecond
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.year != rhs.year { return lhs.year < rhs.year }
+        if lhs.month != rhs.month { return lhs.month < rhs.month }
+        if lhs.day != rhs.day { return lhs.day < rhs.day }
+        if lhs.hour != rhs.hour { return lhs.hour < rhs.hour }
+        if lhs.minute != rhs.minute { return lhs.minute < rhs.minute }
+        if lhs.second != rhs.second { return lhs.second < rhs.second }
+        return lhs.nanosecond < rhs.nanosecond
+    }
+
+    var dateComponents: DateComponents {
+        DateComponents(
+            year: year,
+            month: month,
+            day: day,
+            hour: hour,
+            minute: minute,
+            second: second,
+            nanosecond: nanosecond
+        )
+    }
+
+    var formattedDisplay: String {
+        String(format: "%04d-%02d-%02d %02d:%02d:%02d", year, month, day, hour, minute, second)
+    }
+
+    var exifString: String {
+        String(format: "%04d:%02d:%02d %02d:%02d:%02d", year, month, day, hour, minute, second)
+    }
+
+    func isoString(offset: String) -> String {
+        String(format: "%04d:%02d:%02d %02d:%02d:%02d%@", year, month, day, hour, minute, second, offset)
+    }
+
+    /// Converts this wall-clock time to a Date in the given calendar's time zone,
+    /// falling back to UTC if the calendar has a DST spring-forward gap at this hour.
+    func date(in calendar: Calendar) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = calendar.timeZone
+        if let date = cal.date(from: dateComponents) {
+            return date
+        }
+        return utcDate
+    }
+
+    /// Exact UTC-epoch representation (never affected by DST gaps or folds).
+    var utcDate: Date {
+        var cal = Self.utcCalendar
+        cal.timeZone = Self.utcTimeZone
+        return cal.date(from: dateComponents) ?? Date(timeIntervalSince1970: 0)
+    }
+
+    /// Adds a time interval strictly in calendar wall-clock arithmetic (DST-free).
+    func addingSeconds(_ seconds: Int) -> WallClockDateTime {
+        let shifted = utcDate.addingTimeInterval(TimeInterval(seconds))
+        return WallClockDateTime(from: shifted, timeZone: Self.utcTimeZone)
+    }
+
+    /// Interprets this wall-clock time as an absolute instant at `sourceOffsetSeconds`.
+    func absoluteDate(sourceOffsetSeconds: Int) -> Date? {
+        guard let zone = TimeZone(secondsFromGMT: sourceOffsetSeconds) else { return nil }
+        var cal = Self.utcCalendar
+        cal.timeZone = zone
+        return cal.date(from: dateComponents)
+    }
+
+    init(from date: Date, timeZone: TimeZone) {
+        var cal = Self.utcCalendar
+        cal.timeZone = timeZone
+        let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: date)
+        self.init(
+            year: c.year ?? 1970,
+            month: c.month ?? 1,
+            day: c.day ?? 1,
+            hour: c.hour ?? 0,
+            minute: c.minute ?? 0,
+            second: c.second ?? 0,
+            nanosecond: c.nanosecond ?? 0
+        )
+    }
+
+    /// Fast, zero-DateFormatter ASCII parser for EXIF and ISO-8601 date strings:
+    /// `YYYY:MM:DD HH:mm:ss[.frac][offset]` or `YYYY-MM-DD[T ]HH:mm:ss[.frac][offset]`.
+    static func parse(_ raw: String) -> WallClockDateTime? {
+        let bytes = Array(raw.utf8)
+        let n = bytes.count
+        guard n >= 19 else { return nil }
+
+        func digit(_ index: Int) -> Int? {
+            let b = bytes[index]
+            guard b >= 48 && b <= 57 else { return nil }
+            return Int(b - 48)
+        }
+        func parse2(_ i: Int) -> Int? {
+            guard let a = digit(i), let b = digit(i + 1) else { return nil }
+            return a * 10 + b
+        }
+        func parse4(_ i: Int) -> Int? {
+            guard let hi = parse2(i), let lo = parse2(i + 2) else { return nil }
+            return hi * 100 + lo
+        }
+
+        let dateSep = bytes[4]
+        guard (dateSep == 58 || dateSep == 45), // ':' or '-'
+              bytes[7] == dateSep else { return nil }
+        let midSep = bytes[10]
+        guard midSep == 32 || midSep == 84 else { return nil } // ' ' or 'T'
+        guard bytes[13] == 58 && bytes[16] == 58 else { return nil } // ':'
+
+        guard let year = parse4(0),
+              let month = parse2(5), (1...12).contains(month),
+              let day = parse2(8), day >= 1, day <= daysInMonth(year: year, month: month),
+              let hour = parse2(11), (0...23).contains(hour),
+              let minute = parse2(14), (0...59).contains(minute),
+              let second = parse2(17), (0...59).contains(second) else {
+            return nil
+        }
+
+        var cursor = 19
+        var nanosecond = 0
+        if cursor < n && bytes[cursor] == 46 { // '.'
+            cursor += 1
+            let fracStart = cursor
+            var scale = 100_000_000
+            while cursor < n, let d = digit(cursor) {
+                if scale > 0 {
+                    nanosecond += d * scale
+                    scale /= 10
+                }
+                cursor += 1
+            }
+            guard cursor > fracStart else { return nil }
+        }
+
+        // Validate optional timezone suffix (Z, +HHMM, -HHMM, +HH:MM, -HH:MM)
+        if cursor < n {
+            let b = bytes[cursor]
+            if b == 90 { // 'Z'
+                guard cursor + 1 == n else { return nil }
+            } else if b == 43 || b == 45 { // '+' or '-'
+                let rem = n - cursor
+                if rem == 5 {
+                    guard let h = parse2(cursor + 1), (0...23).contains(h),
+                          let m = parse2(cursor + 3), (0...59).contains(m) else { return nil }
+                } else if rem == 6 && bytes[cursor + 3] == 58 {
+                    guard let h = parse2(cursor + 1), (0...23).contains(h),
+                          let m = parse2(cursor + 4), (0...59).contains(m) else { return nil }
+                } else {
+                    return nil
+                }
+            } else {
+                return nil
+            }
+        }
+
+        return WallClockDateTime(
+            year: year, month: month, day: day,
+            hour: hour, minute: minute, second: second,
+            nanosecond: nanosecond
+        )
+    }
+
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2:
+            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            return leap ? 29 : 28
+        default: return 0
+        }
+    }
+
+    private static let utcTimeZone = TimeZone(secondsFromGMT: 0)!
+    private static let utcCalendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.locale = Locale(identifier: "en_US_POSIX")
+        c.timeZone = TimeZone(secondsFromGMT: 0)!
+        return c
+    }()
 }
 
 struct MediaItem: Identifiable, Hashable {
@@ -95,6 +415,7 @@ struct MediaItem: Identifiable, Hashable {
     let fileExtension: String
     let kind: MediaKind
     let captureDate: Date
+    let captureWallClock: WallClockDateTime?
     let captureDateDetails: String
     /// Absolute capture instant, when the original metadata contains an offset.
     /// Retains which occurrence of a repeated DST wall-clock hour was captured.
@@ -107,6 +428,7 @@ struct MediaItem: Identifiable, Hashable {
         fileExtension: String,
         kind: MediaKind,
         captureDate: Date,
+        captureWallClock: WallClockDateTime? = nil,
         captureDateDetails: String = "",
         captureInstant: Date? = nil
     ) {
@@ -116,19 +438,67 @@ struct MediaItem: Identifiable, Hashable {
         self.fileExtension = fileExtension
         self.kind = kind
         self.captureDate = captureDate
+        self.captureWallClock = captureWallClock
         self.captureDateDetails = captureDateDetails
         self.captureInstant = captureInstant
     }
 }
 
-/// 같은 원본 stem을 가진 JPG/RAW 등의 묶음입니다.
+/// 같은 원본 stem을 가진 이미지/RAW 등의 묶음입니다.
 /// 시퀀스 번호는 파일이 아니라 이 Shot 단위로 증가합니다.
 struct MediaShot: Identifiable, Hashable {
     let id: String
     let originalStem: String
     let captureDate: Date
+    let captureWallClock: WallClockDateTime?
     let sequenceIndex: Int
     let items: [MediaItem]
+
+    init(
+        id: String,
+        originalStem: String,
+        captureDate: Date,
+        captureWallClock: WallClockDateTime? = nil,
+        sequenceIndex: Int,
+        items: [MediaItem]
+    ) {
+        self.id = id
+        self.originalStem = originalStem
+        self.captureDate = captureDate
+        self.captureWallClock = captureWallClock
+        self.sequenceIndex = sequenceIndex
+        self.items = items
+    }
+
+    /// Selects a single conversion source for this shot, or nil if the shot
+    /// should be skipped (e.g., already has the target format, RAW-only, video-only,
+    /// or no JPEG when convertOnlyJPEG is enabled).
+    func conversionCandidate(
+        for format: EfficientImageFormat,
+        convertOnlyJPEG: Bool
+    ) -> MediaItem? {
+        let targetKind = format.targetMediaKind
+        // If this shot already has an image in the target format, skip converting
+        // to avoid destination collisions and generational re-encoding.
+        if items.contains(where: { $0.kind == targetKind }) {
+            return nil
+        }
+
+        let eligible: [MediaItem]
+        if convertOnlyJPEG {
+            eligible = items.filter { $0.kind == .jpeg }
+        } else {
+            eligible = items.filter { $0.kind.isStillImage && $0.kind != targetKind }
+        }
+
+        return eligible.sorted { left, right in
+            if left.kind.conversionSourcePriority != right.kind.conversionSourcePriority {
+                return left.kind.conversionSourcePriority < right.kind.conversionSourcePriority
+            }
+            return left.sourceURL.lastPathComponent
+                .localizedStandardCompare(right.sourceURL.lastPathComponent) == .orderedAscending
+        }.first
+    }
 }
 
 struct RenamePlanItem: Identifiable, Hashable {
@@ -232,13 +602,13 @@ final class StageOneMetadataSnapshot {
     let readWarnings: [MetadataReadWarning]
     let exifToolVersion: String?
     let fallbackItems: [String: MediaItem]
-    let parsedDates: [String: Date]
+    let parsedWallClocks: [String: WallClockDateTime]
     let unparseableDates: Set<String>
 
     init(folderPath: String, bundlePath: String, calendar: Calendar,
          filePaths: [String], fingerprints: [String: [Int64]], records: [[String: Any]],
          readWarnings: [MetadataReadWarning], exifToolVersion: String?, fallbackItems: [String: MediaItem],
-         parsedDates: [String: Date], unparseableDates: Set<String>) {
+         parsedWallClocks: [String: WallClockDateTime], unparseableDates: Set<String>) {
         self.folderPath = folderPath
         self.bundlePath = bundlePath
         self.calendar = calendar
@@ -248,7 +618,7 @@ final class StageOneMetadataSnapshot {
         self.readWarnings = readWarnings
         self.exifToolVersion = exifToolVersion
         self.fallbackItems = fallbackItems
-        self.parsedDates = parsedDates
+        self.parsedWallClocks = parsedWallClocks
         self.unparseableDates = unparseableDates
     }
 }
@@ -268,6 +638,10 @@ struct StageOneResult {
     /// Released by the UI when the workflow finishes/cancels.
     var metadataSnapshot: StageOneMetadataSnapshot?
     let reusedMetadata: Bool
+    let workFolderURL: URL?
+    let sortIntoSubfolders: Bool
+    let ignoredFileCount: Int
+    let ignoredExtensions: [String]
 
     init(
         mediaItems: [MediaItem],
@@ -280,7 +654,11 @@ struct StageOneResult {
         timeZoneOverrideIdentifier: String?,
         applyDaylightSavingTime: Bool = true,
         metadataSnapshot: StageOneMetadataSnapshot? = nil,
-        reusedMetadata: Bool = false
+        reusedMetadata: Bool = false,
+        workFolderURL: URL? = nil,
+        sortIntoSubfolders: Bool = true,
+        ignoredFileCount: Int = 0,
+        ignoredExtensions: [String] = []
     ) {
         self.mediaItems = mediaItems
         self.shots = shots
@@ -293,6 +671,10 @@ struct StageOneResult {
         self.applyDaylightSavingTime = applyDaylightSavingTime
         self.metadataSnapshot = metadataSnapshot
         self.reusedMetadata = reusedMetadata
+        self.workFolderURL = workFolderURL
+        self.sortIntoSubfolders = sortIntoSubfolders
+        self.ignoredFileCount = ignoredFileCount
+        self.ignoredExtensions = ignoredExtensions
     }
 
     var canContinue: Bool {

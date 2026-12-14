@@ -20,14 +20,20 @@ struct PresetSettings: Codable, Equatable {
     var conversionWorkers: Int? = nil
     var requestedRenameWorkers: Int { renameWorkers ?? WorkerConcurrency.defaultCount }
     var requestedConversionWorkers: Int { conversionWorkers ?? WorkerConcurrency.defaultCount }
+    var convertOnlyJPEG: Bool? = true
+    var convertsOnlyJPEG: Bool { convertOnlyJPEG ?? true }
+    var sortIntoSubfolders: Bool? = true
+    var sortsIntoSubfolders: Bool { sortIntoSubfolders ?? true }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.renameFiles == rhs.renameFiles && lhs.renameTemplate == rhs.renameTemplate &&
         lhs.createEfficientVersion == rhs.createEfficientVersion &&
         lhs.efficientImageFormat == rhs.efficientImageFormat && lhs.quality == rhs.quality &&
+        lhs.convertsOnlyJPEG == rhs.convertsOnlyJPEG &&
         lhs.reviewTimeZone == rhs.reviewTimeZone &&
         lhs.updateCaptureMetadata == rhs.updateCaptureMetadata &&
         lhs.preserveOriginals == rhs.preserveOriginals &&
+        lhs.sortsIntoSubfolders == rhs.sortsIntoSubfolders &&
         lhs.timeZoneIdentifier == rhs.timeZoneIdentifier &&
         lhs.usesDaylightSavingTime == rhs.usesDaylightSavingTime &&
         lhs.requestedRenameWorkers == rhs.requestedRenameWorkers &&
@@ -38,7 +44,8 @@ struct PresetSettings: Codable, Equatable {
         Self(renameFiles: true, renameTemplate: "YYMMDD_hhmmss [original]",
              createEfficientVersion: true, efficientImageFormat: "heic", quality: "85",
              reviewTimeZone: true, updateCaptureMetadata: true, preserveOriginals: false,
-             timeZoneIdentifier: timeZone.identifier)
+             timeZoneIdentifier: timeZone.identifier,
+             convertOnlyJPEG: true, sortIntoSubfolders: true)
     }
 }
 

@@ -31,6 +31,11 @@ struct StageOneAnalyzer {
         timeZoneOverride: TimeZone? = nil,
         renameEnabled: Bool = true,
         preserveOriginals: Bool = false,
+        sortIntoSubfolders: Bool = true,
+        updateCaptureMetadata: Bool = false,
+        captureSnapshot: Bool = true,
+        preferFastImageIO: Bool = false,
+        workerCount: Int = WorkerConcurrency.defaultCount,
         metadataSnapshot: StageOneMetadataSnapshot? = nil,
         cancellationToken: WorkCancellationToken? = nil,
         observer: StageOneAnalysisObserver? = nil,
@@ -42,18 +47,25 @@ struct StageOneAnalyzer {
         analyzer.dateParsingCache = DateParsingCache()
         return try analyzer.analyzePrepared(folderURL: folderURL, renameTemplate: renameTemplate,
             timeZoneOverride: timeZoneOverride, renameEnabled: renameEnabled, preserveOriginals: preserveOriginals,
+            sortIntoSubfolders: sortIntoSubfolders, updateCaptureMetadata: updateCaptureMetadata,
+            captureSnapshot: captureSnapshot, preferFastImageIO: preferFastImageIO,
+            workerCount: WorkerConcurrency.limit(workerCount),
             metadataSnapshot: metadataSnapshot, cancellationToken: cancellationToken, observer: observer, progress: progress)
     }
 
     private func analyzePrepared(
         folderURL: URL, renameTemplate: String, timeZoneOverride: TimeZone?, renameEnabled: Bool,
-        preserveOriginals: Bool, metadataSnapshot: StageOneMetadataSnapshot?,
+        preserveOriginals: Bool, sortIntoSubfolders: Bool, updateCaptureMetadata: Bool,
+        captureSnapshot: Bool, preferFastImageIO: Bool, workerCount: Int,
+        metadataSnapshot: StageOneMetadataSnapshot?,
         cancellationToken: WorkCancellationToken?, observer: StageOneAnalysisObserver?, progress: ProgressHandler?
     ) throws -> StageOneResult {
         try cancellationToken?.check()
         observer?.phaseChanged(.checkingFiles)
-        let fileURLs = try mediaFileURLs(in: folderURL)
-        let before = try fileFingerprints(fileURLs, cancellationToken: cancellationToken)
+        let scan = try scanFolder(folderURL)
+        let fileURLs = scan.fileURLs
+        let needsFingerprints = captureSnapshot || metadataSnapshot != nil
+        let before = needsFingerprints ? try fileFingerprints(fileURLs, cancellationToken: cancellationToken) : nil
         let reusable = metadataSnapshot.flatMap { snapshot -> StageOneMetadataSnapshot? in
             guard let before,
                   snapshot.folderPath == folderURL.standardizedFileURL.path,
@@ -66,9 +78,38 @@ struct StageOneAnalyzer {
         let total = fileURLs.count
         let progressState = AnalysisProgressReporter(total: total, handler: progress)
         progressState.report(0)
+
+        // Fast ImageIO path when time-zone review/override is disabled and no videos
+        // require photo time-zone anchors: reads still image EXIF in parallel via native ImageIO,
+        // only invoking ExifTool for RAW files or still images missing ImageIO EXIF dates.
+        let hasVideos = fileURLs.contains { mediaKind(for: $0.pathExtension) == .video }
+        let canUseFastImageIO = preferFastImageIO
+            && reusable == nil
+            && timeZoneOverride == nil
+            && !captureSnapshot
+            && !hasVideos
+            && !fileURLs.isEmpty
+
+        if canUseFastImageIO {
+            observer?.phaseChanged(.readingMetadata)
+            return try analyzeWithFastImageIO(
+                folderURL: folderURL,
+                scan: scan,
+                renameTemplate: renameTemplate,
+                renameEnabled: renameEnabled,
+                preserveOriginals: preserveOriginals,
+                sortIntoSubfolders: sortIntoSubfolders,
+                updateCaptureMetadata: updateCaptureMetadata,
+                workerCount: workerCount,
+                cancellationToken: cancellationToken,
+                observer: observer,
+                progressState: progressState
+            )
+        }
+
         let raw: RawExifToolMetadata
         if let reusable {
-            dateParsingCache?.dates = reusable.parsedDates
+            dateParsingCache?.wallClocks = reusable.parsedWallClocks
             dateParsingCache?.invalid = reusable.unparseableDates
             raw = RawExifToolMetadata(records: reusable.records, warnings: reusable.readWarnings,
                                       version: reusable.exifToolVersion)
@@ -89,11 +130,12 @@ struct StageOneAnalyzer {
         
         for (index, fileURL) in fileURLs.enumerated() {
             try cancellationToken?.check()
+            let key = pathKey(fileURL)
             if let item = makeMediaItem(
                 from: fileURL,
-                exifDate: metadata.captureDates[pathKey(fileURL)],
-                captureInstant: metadata.captureInstants[pathKey(fileURL)],
-                metadataDetails: metadata.detailsByPath[pathKey(fileURL)] ?? "",
+                exifWallClock: metadata.captureWallClocks[key],
+                captureInstant: metadata.captureInstants[key],
+                metadataDetails: metadata.detailsByPath[key] ?? "",
                 cachedFallback: reusable?.fallbackItems[fileURL.path]
             ) {
                 mediaItems.append(item)
@@ -108,35 +150,44 @@ struct StageOneAnalyzer {
             shots: shots,
             folderURL: folderURL,
             renameTemplate: renameTemplate,
-            renameEnabled: renameEnabled
+            renameEnabled: renameEnabled,
+            sortIntoSubfolders: sortIntoSubfolders
         )
         let collisions = findCollisions(
             in: plan,
-            preserveOriginals: preserveOriginals
+            preserveOriginals: preserveOriginals,
+            updateCaptureMetadata: updateCaptureMetadata,
+            timeZoneOverride: timeZoneOverride
         )
         try cancellationToken?.check()
-        let finalFiles = try mediaFileURLs(in: folderURL)
-        let listUnchanged = fileURLs.map(\.path) == finalFiles.map(\.path)
-        let after = try fileFingerprints(finalFiles, cancellationToken: cancellationToken)
-        if reusable != nil && (!listUnchanged || before != after) {
-            // A file changed while recalculating. Never publish a cached plan
-            // for it; do a fresh read. This path cannot recurse on cache reuse.
-            return try analyze(folderURL: folderURL, renameTemplate: renameTemplate,
-                timeZoneOverride: timeZoneOverride, renameEnabled: renameEnabled,
-                preserveOriginals: preserveOriginals, cancellationToken: cancellationToken,
-                observer: observer, progress: progress)
-        }
         let snapshot: StageOneMetadataSnapshot?
-        if let before, let after, listUnchanged, before == after, raw.cacheable {
-            snapshot = reusable ?? StageOneMetadataSnapshot(
-                folderPath: folderURL.standardizedFileURL.path,
-                bundlePath: bundle.bundleURL.standardizedFileURL.path, calendar: calendar,
-                filePaths: fileURLs.map(\.path), fingerprints: after, records: raw.records,
-                readWarnings: raw.warnings, exifToolVersion: raw.version,
-                fallbackItems: Dictionary(uniqueKeysWithValues: mediaItems.filter {
-                    metadata.captureDates[pathKey($0.sourceURL)] == nil
-                }.map { ($0.sourceURL.path, $0) }),
-                parsedDates: dateParsingCache?.dates ?? [:], unparseableDates: dateParsingCache?.invalid ?? [])
+        if needsFingerprints {
+            let finalFiles = try scanFolder(folderURL).fileURLs
+            let listUnchanged = fileURLs.map(\.path) == finalFiles.map(\.path)
+            let after = try fileFingerprints(finalFiles, cancellationToken: cancellationToken)
+            if reusable != nil && (!listUnchanged || before != after) {
+                // A file changed while recalculating. Never publish a cached plan
+                // for it; do a fresh read. This path cannot recurse on cache reuse.
+                return try analyze(folderURL: folderURL, renameTemplate: renameTemplate,
+                    timeZoneOverride: timeZoneOverride, renameEnabled: renameEnabled,
+                    preserveOriginals: preserveOriginals, sortIntoSubfolders: sortIntoSubfolders,
+                    updateCaptureMetadata: updateCaptureMetadata, captureSnapshot: captureSnapshot,
+                    preferFastImageIO: preferFastImageIO, workerCount: workerCount,
+                    cancellationToken: cancellationToken, observer: observer, progress: progress)
+            }
+            if captureSnapshot, let before, let after, listUnchanged, before == after, raw.cacheable {
+                snapshot = reusable ?? StageOneMetadataSnapshot(
+                    folderPath: folderURL.standardizedFileURL.path,
+                    bundlePath: bundle.bundleURL.standardizedFileURL.path, calendar: calendar,
+                    filePaths: fileURLs.map(\.path), fingerprints: after, records: raw.records,
+                    readWarnings: raw.warnings, exifToolVersion: raw.version,
+                    fallbackItems: Dictionary(uniqueKeysWithValues: mediaItems.filter {
+                        metadata.captureWallClocks[pathKey($0.sourceURL)] == nil
+                    }.map { ($0.sourceURL.path, $0) }),
+                    parsedWallClocks: dateParsingCache?.wallClocks ?? [:], unparseableDates: dateParsingCache?.invalid ?? [])
+            } else {
+                snapshot = nil
+            }
         } else {
             snapshot = nil
         }
@@ -153,8 +204,196 @@ struct StageOneAnalyzer {
             timeZoneOverrideIdentifier: timeZoneOverride?.identifier,
             applyDaylightSavingTime: applyDaylightSavingTime,
             metadataSnapshot: snapshot,
-            reusedMetadata: reusable != nil
+            reusedMetadata: reusable != nil,
+            workFolderURL: folderURL,
+            sortIntoSubfolders: sortIntoSubfolders,
+            ignoredFileCount: scan.ignoredCount,
+            ignoredExtensions: scan.ignoredExtensions
         )
+    }
+
+    private func analyzeWithFastImageIO(
+        folderURL: URL,
+        scan: FolderScanResult,
+        renameTemplate: String,
+        renameEnabled: Bool,
+        preserveOriginals: Bool,
+        sortIntoSubfolders: Bool,
+        updateCaptureMetadata: Bool,
+        workerCount: Int,
+        cancellationToken: WorkCancellationToken?,
+        observer: StageOneAnalysisObserver?,
+        progressState: AnalysisProgressReporter
+    ) throws -> StageOneResult {
+        let fileURLs = scan.fileURLs
+        let total = fileURLs.count
+        var stillURLs: [URL] = []
+        var exifToolURLs: [URL] = []
+        stillURLs.reserveCapacity(total)
+        for url in fileURLs {
+            if let kind = mediaKind(for: url.pathExtension), kind.isStillImage {
+                stillURLs.append(url)
+            } else {
+                exifToolURLs.append(url)
+            }
+        }
+
+        // Read still-image capture times in parallel via native Apple ImageIO.
+        final class FastReadBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var next = 0
+            var completed = 0
+            var resolved: [String: (WallClockDateTime, String)] = [:]
+            var fallback: [URL] = []
+            func claim(limit: Int) -> Int? {
+                lock.lock(); defer { lock.unlock() }
+                guard next < limit else { return nil }
+                defer { next += 1 }
+                return next
+            }
+            func store(key: String, wallClock: WallClockDateTime, detail: String,
+                       progressState: AnalysisProgressReporter, cap: Int) {
+                lock.lock()
+                resolved[key] = (wallClock, detail)
+                completed += 1
+                let count = completed
+                lock.unlock()
+                progressState.report(min(count, cap))
+            }
+            func addFallback(_ url: URL) {
+                lock.lock(); defer { lock.unlock() }
+                fallback.append(url)
+            }
+        }
+
+        let box = FastReadBox()
+        let maxReportBeforeDone = max(total - 1, 0)
+        if !stillURLs.isEmpty {
+            let group = DispatchGroup()
+            let queue = DispatchQueue(label: "com.byastra.photomuri.fast-imageio", qos: .userInitiated, attributes: .concurrent)
+            let workers = min(workerCount, stillURLs.count)
+            for _ in 0..<workers {
+                group.enter()
+                queue.async {
+                    defer { group.leave() }
+                    while let index = box.claim(limit: stillURLs.count) {
+                        if cancellationToken?.isCancelled == true { return }
+                        autoreleasepool {
+                            let url = stillURLs[index]
+                            if let (wallClock, rawText) = Self.readImageIOWallClock(from: url) {
+                                box.store(
+                                    key: MediaPathKey.normalized(url),
+                                    wallClock: wallClock,
+                                    detail: "ImageIO DateTimeOriginal: \(rawText)",
+                                    progressState: progressState,
+                                    cap: maxReportBeforeDone
+                                )
+                            } else {
+                                box.addFallback(url)
+                            }
+                        }
+                    }
+                }
+            }
+            group.wait()
+            try cancellationToken?.check()
+        }
+
+        exifToolURLs.append(contentsOf: box.fallback)
+        var exifMetadata: ExifToolMetadata?
+        if !exifToolURLs.isEmpty {
+            let baseCompleted = box.resolved.count
+            let raw = try readExifToolMetadata(for: exifToolURLs, cancellationToken: cancellationToken) { done in
+                progressState.report(min(baseCompleted + done, maxReportBeforeDone))
+            }
+            exifMetadata = try resolveExifToolMetadata(raw, for: exifToolURLs, timeZoneOverride: nil,
+                cancellationToken: cancellationToken) { _ in }
+        }
+
+        observer?.phaseChanged(.planning)
+        var mediaItems: [MediaItem] = []
+        mediaItems.reserveCapacity(total)
+        for (index, fileURL) in fileURLs.enumerated() {
+            try cancellationToken?.check()
+            let key = pathKey(fileURL)
+            if let (wallClock, detail) = box.resolved[key],
+               let kind = mediaKind(for: fileURL.pathExtension) {
+                mediaItems.append(MediaItem(
+                    sourceURL: fileURL,
+                    originalStem: fileURL.deletingPathExtension().lastPathComponent,
+                    fileExtension: fileURL.pathExtension,
+                    kind: kind,
+                    captureDate: wallClock.date(in: calendar),
+                    captureWallClock: wallClock,
+                    captureDateDetails: "Capture time source: ImageIO (fast)\n\(detail)"
+                ))
+            } else if let item = makeMediaItem(
+                from: fileURL,
+                exifWallClock: exifMetadata?.captureWallClocks[key],
+                captureInstant: exifMetadata?.captureInstants[key],
+                metadataDetails: exifMetadata?.detailsByPath[key] ?? ""
+            ) {
+                mediaItems.append(item)
+            }
+            progressState.report(min(index + 1, maxReportBeforeDone))
+        }
+
+        try cancellationToken?.check()
+        let shots = makeShots(from: mediaItems)
+        let plan = makeRenamePlan(
+            shots: shots,
+            folderURL: folderURL,
+            renameTemplate: renameTemplate,
+            renameEnabled: renameEnabled,
+            sortIntoSubfolders: sortIntoSubfolders
+        )
+        let collisions = findCollisions(
+            in: plan,
+            preserveOriginals: preserveOriginals,
+            updateCaptureMetadata: updateCaptureMetadata,
+            timeZoneOverride: nil
+        )
+        progressState.report(total)
+        return StageOneResult(
+            mediaItems: mediaItems,
+            shots: shots,
+            renamePlan: plan,
+            collisions: collisions,
+            timeZoneSummaries: exifMetadata?.timeZoneSummaries ?? [],
+            metadataWarnings: exifMetadata?.warnings ?? [],
+            exifToolVersion: exifMetadata?.exifToolVersion,
+            timeZoneOverrideIdentifier: nil,
+            applyDaylightSavingTime: applyDaylightSavingTime,
+            metadataSnapshot: nil,
+            reusedMetadata: false,
+            workFolderURL: folderURL,
+            sortIntoSubfolders: sortIntoSubfolders,
+            ignoredFileCount: scan.ignoredCount,
+            ignoredExtensions: scan.ignoredExtensions
+        )
+    }
+
+    private nonisolated static func readImageIOWallClock(from url: URL) -> (WallClockDateTime, String)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary? else {
+            return nil
+        }
+        if let exif = properties[kCGImagePropertyExifDictionary] as? NSDictionary {
+            if let original = exif[kCGImagePropertyExifDateTimeOriginal] as? String,
+               let parsed = WallClockDateTime.parse(original) {
+                return (parsed, original)
+            }
+            if let digitized = exif[kCGImagePropertyExifDateTimeDigitized] as? String,
+               let parsed = WallClockDateTime.parse(digitized) {
+                return (parsed, digitized)
+            }
+        }
+        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? NSDictionary,
+           let dateTime = tiff[kCGImagePropertyTIFFDateTime] as? String,
+           let parsed = WallClockDateTime.parse(dateTime) {
+            return (parsed, dateTime)
+        }
+        return nil
     }
     
     // MARK: - File scan
@@ -179,7 +418,13 @@ struct StageOneAnalyzer {
         return stamps
     }
     
-    private func mediaFileURLs(in folderURL: URL) throws -> [URL] {
+    private struct FolderScanResult {
+        let fileURLs: [URL]
+        let ignoredCount: Int
+        let ignoredExtensions: [String]
+    }
+
+    private func scanFolder(_ folderURL: URL) throws -> FolderScanResult {
         var isDirectory: ObjCBool = false
         
         guard fileManager.fileExists(
@@ -196,30 +441,43 @@ struct StageOneAnalyzer {
         do {
             let keys: Set<URLResourceKey> = [
                 .isRegularFileKey,
-                .isHiddenKey,
-                .creationDateKey,
-                .contentModificationDateKey
+                .isHiddenKey
             ]
             
-            return try fileManager.contentsOfDirectory(
+            let entries = try fileManager.contentsOfDirectory(
                 at: folderURL,
                 includingPropertiesForKeys: Array(keys),
                 options: [.skipsHiddenFiles]
             )
-            .filter { url in
-                guard let values = try? url.resourceValues(forKeys: keys) else {
-                    return false
+            var supported: [URL] = []
+            var ignoredCount = 0
+            var ignoredExts: Set<String> = []
+            supported.reserveCapacity(entries.count)
+
+            for url in entries {
+                guard let values = try? url.resourceValues(forKeys: keys),
+                      values.isRegularFile == true,
+                      values.isHidden != true else {
+                    continue
                 }
-                
-                return values.isRegularFile == true
-                && values.isHidden != true
-                && mediaKind(for: url.pathExtension) != nil
+                if mediaKind(for: url.pathExtension) != nil {
+                    supported.append(url)
+                } else {
+                    ignoredCount += 1
+                    let ext = url.pathExtension.lowercased()
+                    if !ext.isEmpty { ignoredExts.insert(ext.uppercased()) }
+                }
             }
-            .sorted {
+            supported.sort {
                 $0.lastPathComponent.localizedStandardCompare(
                     $1.lastPathComponent
                 ) == .orderedAscending
             }
+            return FolderScanResult(
+                fileURLs: supported,
+                ignoredCount: ignoredCount,
+                ignoredExtensions: ignoredExts.sorted()
+            )
         } catch {
             throw StageOneAnalyzerError.cannotReadFolder(
                 error.localizedDescription
@@ -229,7 +487,7 @@ struct StageOneAnalyzer {
     
     private func makeMediaItem(
         from url: URL,
-        exifDate: Date?,
+        exifWallClock: WallClockDateTime?,
         captureInstant: Date?,
         metadataDetails: String,
         cachedFallback: MediaItem? = nil
@@ -237,29 +495,59 @@ struct StageOneAnalyzer {
         guard let kind = mediaKind(for: url.pathExtension) else {
             return nil
         }
-        if exifDate == nil, let cachedFallback { return cachedFallback }
-        
+        if exifWallClock == nil, let cachedFallback { return cachedFallback }
+
+        let exifDate = exifWallClock?.date(in: calendar)
+        if let exifDate, let exifWallClock {
+            return MediaItem(
+                sourceURL: url,
+                originalStem: url.deletingPathExtension().lastPathComponent,
+                fileExtension: url.pathExtension,
+                kind: kind,
+                captureDate: exifDate,
+                captureWallClock: exifWallClock,
+                captureDateDetails: "Capture time source: ExifTool\n" + metadataDetails,
+                captureInstant: captureInstant
+            )
+        }
+
+        // ExifTool covers photos, RAW files and videos. ImageIO and file dates
+        // remain safe fallbacks when metadata is missing or ExifTool cannot run.
+        let imageWallClock = imageCaptureWallClock(from: url, kind: kind)
+        if let imageWallClock {
+            return MediaItem(
+                sourceURL: url,
+                originalStem: url.deletingPathExtension().lastPathComponent,
+                fileExtension: url.pathExtension,
+                kind: kind,
+                captureDate: imageWallClock.date(in: calendar),
+                captureWallClock: imageWallClock,
+                captureDateDetails: "Capture time source: ImageIO\n" + metadataDetails,
+                captureInstant: captureInstant
+            )
+        }
+
         let values = try? url.resourceValues(forKeys: [
             .creationDateKey,
             .contentModificationDateKey
         ])
-        
-        // ExifTool covers photos, RAW files and videos. ImageIO and file dates
-        // remain safe fallbacks when metadata is missing or ExifTool cannot run.
-        let imageDate = exifDate == nil ? imageCaptureDate(from: url, kind: kind) : nil
-        let date = exifDate
-        ?? imageDate
-        ?? values?.creationDate
-        ?? values?.contentModificationDate
-        ?? Date(timeIntervalSince1970: 0)
-        
+        let date = values?.creationDate
+            ?? values?.contentModificationDate
+            ?? Date(timeIntervalSince1970: 0)
+        let sourceLabel = values?.creationDate != nil
+            ? "File creation date"
+            : values?.contentModificationDate != nil
+            ? "File modification date"
+            : "No date available (1970 fallback)"
+
         return MediaItem(
             sourceURL: url,
             originalStem: url.deletingPathExtension().lastPathComponent,
             fileExtension: url.pathExtension,
             kind: kind,
             captureDate: date,
-            captureDateDetails: "Capture time source: " + (exifDate != nil ? "ExifTool" : imageDate != nil ? "ImageIO" : values?.creationDate != nil ? "File creation date" : values?.contentModificationDate != nil ? "File modification date" : "No date available (1970 fallback)") + "\n" + metadataDetails,
+            captureWallClock: WallClockDateTime(from: date, timeZone: calendar.timeZone),
+            captureDateDetails: "Capture time source: \(sourceLabel)\n" + metadataDetails,
             captureInstant: captureInstant
         )
     }
@@ -272,36 +560,30 @@ struct StageOneAnalyzer {
         progress: @escaping (Int) -> Void
     ) throws -> RawExifToolMetadata {
         guard !fileURLs.isEmpty,
-              let executableURL = bundle.url(
-                forResource: "exiftool",
-                withExtension: nil,
-                subdirectory: "ExifTool"
-              ) else {
+              let exifTool = ExifToolBundleLocator.locate(in: bundle, fileManager: fileManager) else {
             return RawExifToolMetadata(
                 records: [],
                 warnings: exifToolUnavailableWarnings(for: fileURLs),
                 version: nil, available: false, cacheable: false
             )
         }
-
-        let libraryURL = executableURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("lib", isDirectory: true)
-
-        guard fileManager.fileExists(atPath: libraryURL.path) else {
-            return RawExifToolMetadata(
-                records: [],
-                warnings: exifToolUnavailableWarnings(for: fileURLs),
-                version: nil, available: false, cacheable: false
-            )
-        }
+        let executableURL = exifTool.executableURL
+        let libraryURL = exifTool.libraryURL
 
         var metadataRecords: [[String: Any]] = []
         var warnings: [MetadataReadWarning] = []
         var version: String?
         var cacheable = true
-        do { version = try exifToolVersion(executableURL: executableURL, libraryURL: libraryURL) }
-        catch {
+        do {
+            version = try exifToolVersion(
+                executableURL: executableURL,
+                libraryURL: libraryURL,
+                cancellationToken: cancellationToken
+            )
+        } catch {
+            if error is WorkCancellationError || cancellationToken?.isCancelled == true {
+                throw WorkCancellationError.cancelled
+            }
             cacheable = false
             warnings.append(contentsOf: fileURLs.map {
                 MetadataReadWarning(sourceURL: $0, message: error.localizedDescription)
@@ -354,7 +636,9 @@ struct StageOneAnalyzer {
                         // Its predecessor is complete; do not count the current
                         // file until the next marker or batch exit arrives.
                         progress(batchBase + started - 1)
-                    })
+                    },
+                    cancelled: cancellationToken.map { token in { token.isCancelled } },
+                    timeout: 300)
                 guard result.status == 0 else {
                     cacheable = false
                     warnings.append(contentsOf: batch.map {
@@ -409,7 +693,7 @@ struct StageOneAnalyzer {
     ) throws -> ExifToolMetadata {
         let metadataRecords = raw.records
         guard raw.available else {
-            return ExifToolMetadata(captureDates: [:], timeZoneSummaries: unknownTimeZoneSummaries(for: fileURLs),
+            return ExifToolMetadata(captureWallClocks: [:], timeZoneSummaries: unknownTimeZoneSummaries(for: fileURLs),
                 warnings: raw.warnings, exifToolVersion: raw.version)
         }
         var warnings = raw.warnings
@@ -418,9 +702,10 @@ struct StageOneAnalyzer {
             try cancellationToken?.check()
             if let anchor = timeZoneAnchor(from: record) { timeZoneAnchors.append(anchor) }
         }
-        var datesByPath: [String: Date] = [:]
+        var wallClocksByPath: [String: WallClockDateTime] = [:]
         var instantsByPath: [String: Date] = [:]
         var recordsByPath: [String: [String: Any]] = [:]
+        recordsByPath.reserveCapacity(metadataRecords.count)
 
         for (index, record) in metadataRecords.enumerated() {
             try cancellationToken?.check()
@@ -430,7 +715,8 @@ struct StageOneAnalyzer {
             }
 
             let sourceURL = URL(fileURLWithPath: sourcePath)
-            recordsByPath[pathKey(sourceURL)] = record
+            let key = pathKey(sourceURL)
+            recordsByPath[key] = record
             guard let kind = mediaKind(for: sourceURL.pathExtension) else {
                 continue
             }
@@ -454,9 +740,9 @@ struct StageOneAnalyzer {
                 )
             }
 
-            let date: Date?
+            let wallClock: WallClockDateTime?
             if kind == .video {
-                date = videoCaptureDate(
+                wallClock = videoCaptureWallClock(
                     from: record,
                     sourceURL: sourceURL,
                     timeZoneAnchors: timeZoneAnchors,
@@ -467,51 +753,47 @@ struct StageOneAnalyzer {
                     from: record,
                     kind: kind
                 )
-                date = adjustedDate(
-                    metadataValue?.date,
+                wallClock = adjustedWallClock(
+                    metadataValue?.wallClock,
                     sourceOffsetSeconds: metadataOffsetSeconds(from: record),
                     timeZoneOverride: timeZoneOverride
                 )
             }
 
-            if let date {
-                datesByPath[pathKey(sourceURL)] = date
-                instantsByPath[pathKey(sourceURL)] = metadataCaptureInstant(from: record, kind: kind)
+            if let wallClock {
+                wallClocksByPath[key] = wallClock
+                instantsByPath[key] = metadataCaptureInstant(from: record, kind: kind)
             }
         }
 
-        for fileURL in fileURLs where
-        mediaKind(for: fileURL.pathExtension) == .raw &&
-        datesByPath[pathKey(fileURL)] == nil {
-            warnings.append(
-                metadataWarning(
-                    sourceURL: fileURL,
-                    record: recordsByPath[pathKey(fileURL)],
-                    message: "RAW capture time was not found. Using the file creation date instead. Check camera support in the latest ExifTool version."
-                )
-            )
-        }
-
-        if timeZoneOverride != nil {
-            for fileURL in fileURLs where
-            Self.sidecarOnlyMetadataExtensions.contains(
-                fileURL.pathExtension.lowercased()
-            ) {
+        for fileURL in fileURLs {
+            let key = pathKey(fileURL)
+            if mediaKind(for: fileURL.pathExtension) == .raw && wallClocksByPath[key] == nil {
                 warnings.append(
                     metadataWarning(
                         sourceURL: fileURL,
-                        record: recordsByPath[pathKey(fileURL)],
+                        record: recordsByPath[key],
+                        message: "RAW capture time was not found. Using the file creation date instead. Check camera support in the latest ExifTool version."
+                    )
+                )
+            }
+            if timeZoneOverride != nil && Self.sidecarOnlyMetadataExtensions.contains(fileURL.pathExtension.lowercased()) {
+                warnings.append(
+                    metadataWarning(
+                        sourceURL: fileURL,
+                        record: recordsByPath[key],
                         message: "This format does not support direct metadata writes. Time zone changes will be saved in an XMP sidecar file."
                     )
                 )
             }
         }
 
+        let summaryKeys = Set(["SubSecDateTimeOriginal", "DateTimeOriginal", "OffsetTimeOriginal", "TimeZone", "DaylightSavings", "CreationDate", "CreateDate", "MediaCreateDate", "TrackCreateDate"])
         return ExifToolMetadata(
-            captureDates: datesByPath,
+            captureWallClocks: wallClocksByPath,
             timeZoneSummaries: makeTimeZoneSummaries(
                 fileURLs: fileURLs,
-                metadataRecords: metadataRecords
+                recordsByPath: recordsByPath
             ),
             warnings: deduplicatedWarnings(warnings),
             exifToolVersion: raw.version,
@@ -520,7 +802,7 @@ struct StageOneAnalyzer {
                     mediaKind(for: URL(fileURLWithPath: $0).pathExtension)
                 }
                 return record.keys.sorted().filter {
-                    ["SubSecDateTimeOriginal", "DateTimeOriginal", "OffsetTimeOriginal", "TimeZone", "DaylightSavings", "CreationDate", "CreateDate", "MediaCreateDate", "TrackCreateDate"].contains(String($0.split(separator: ":").last ?? ""))
+                    summaryKeys.contains(String($0.split(separator: ":").last ?? ""))
                 }.compactMap { key in record[key].map { "\(key): \($0)" } }
                     .joined(separator: "\n") + "\nResolved capture offset (seconds): \(metadataOffsetSeconds(from: record, kind: kind).map(String.init) ?? "unknown")"
             },
@@ -569,20 +851,20 @@ struct StageOneAnalyzer {
 
         for key in preferredKeys {
             guard let value = record[key] as? String else { continue }
-            if let date = parseMetadataDate(value) {
-                return MetadataDateValue(date: date, key: key)
+            if let wallClock = parseMetadataWallClock(value) {
+                return MetadataDateValue(wallClock: wallClock, key: key)
             }
         }
 
         return nil
     }
 
-    private func videoCaptureDate(
+    private func videoCaptureWallClock(
         from record: [String: Any],
         sourceURL: URL,
         timeZoneAnchors: [TimeZoneAnchor],
         timeZoneOverride: TimeZone?
-    ) -> Date? {
+    ) -> WallClockDateTime? {
         let quickTimeValue = firstMetadataDateValue(
             in: record,
             keys: [
@@ -601,17 +883,17 @@ struct StageOneAnalyzer {
         // Keys:CreationDate에 함께 기록됩니다. 이 값이 있으면 오래된
         // 카메라 maker-note보다 우선하여 재작업 시에도 같은 시각을 씁니다.
         if let creationDate = record["CreationDate"] as? String,
-           let date = parseMetadataDate(creationDate) {
-            return adjustedDate(
-                date,
+           let wallClock = parseMetadataWallClock(creationDate) {
+            return adjustedWallClock(
+                wallClock,
                 sourceOffsetSeconds: timeZoneSuffixSeconds(in: creationDate),
                 timeZoneOverride: timeZoneOverride
             )
         }
 
         if let cameraValue {
-            return adjustedDate(
-                cameraValue.date,
+            return adjustedWallClock(
+                cameraValue.wallClock,
                 sourceOffsetSeconds: metadataOffsetSeconds(from: record),
                 timeZoneOverride: timeZoneOverride
             )
@@ -623,8 +905,8 @@ struct StageOneAnalyzer {
 
         if Self.utcVideoDateKeys.contains(quickTimeValue.key),
            let timeZoneOverride {
-            return convertedWallClockDate(
-                quickTimeValue.date,
+            return convertedWallClock(
+                quickTimeValue.wallClock,
                 sourceOffsetSeconds: 0,
                 targetTimeZone: timeZoneOverride
             )
@@ -632,10 +914,10 @@ struct StageOneAnalyzer {
 
         // A recorded Nikon offset is stronger evidence than neighboring photos.
         // QuickTime's integer timestamp stays UTC; apply the effective camera
-        // offset once when constructing the local wall clock.
+        // offset once in DST-free wall-clock arithmetic.
         if Self.utcVideoDateKeys.contains(quickTimeValue.key),
            let offset = metadataOffsetSeconds(from: record, kind: .video) {
-            return quickTimeValue.date.addingTimeInterval(TimeInterval(offset))
+            return quickTimeValue.wallClock.addingSeconds(offset)
         }
 
         // Transcoded videos commonly retain only a timezone-less QuickTime
@@ -643,110 +925,77 @@ struct StageOneAnalyzer {
         // from a same-day photo or a consistent anchor within 48 hours.
         if Self.utcVideoDateKeys.contains(quickTimeValue.key),
            let anchor = closestTimeZoneAnchor(
-            to: quickTimeValue.date,
+            to: quickTimeValue.wallClock,
             sourceURL: sourceURL,
             among: timeZoneAnchors
            ),
            let offsetSeconds = anchor.offsetSeconds {
-            return quickTimeValue.date.addingTimeInterval(
-                TimeInterval(offsetSeconds)
-            )
+            return quickTimeValue.wallClock.addingSeconds(offsetSeconds)
         }
 
-        return quickTimeValue.date
+        return quickTimeValue.wallClock
     }
 
     private func metadataCaptureInstant(from record: [String: Any], kind: MediaKind) -> Date? {
-        let localDate: Date?
+        let localWallClock: WallClockDateTime?
         let offset: Int?
         if kind == .video {
             if let creation = record["CreationDate"] as? String,
-               let date = parseMetadataDate(creation) {
-                localDate = date
+               let wallClock = parseMetadataWallClock(creation) {
+                localWallClock = wallClock
                 offset = timeZoneSuffixSeconds(in: creation)
             } else if let camera = firstMetadataDateValue(
                 in: record, keys: ["SubSecDateTimeOriginal", "DateTimeOriginal"]
             ) {
-                localDate = camera.date
+                localWallClock = camera.wallClock
                 offset = metadataOffsetSeconds(from: record)
             } else if let quickTime = firstMetadataDateValue(
                 in: record, keys: ["CreateDate", "MediaCreateDate", "TrackCreateDate"]
             ), Self.utcVideoDateKeys.contains(quickTime.key) {
-                localDate = quickTime.date
+                localWallClock = quickTime.wallClock
                 offset = 0
             } else {
                 return nil
             }
         } else {
-            localDate = metadataDateValue(from: record, kind: kind)?.date
+            localWallClock = metadataDateValue(from: record, kind: kind)?.wallClock
             offset = metadataOffsetSeconds(from: record)
         }
-        guard let localDate, let offset,
-              let sourceZone = TimeZone(secondsFromGMT: offset) else { return nil }
-        let components = calendar.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second, .nanosecond], from: localDate
-        )
-        var sourceCalendar = Calendar(identifier: .gregorian)
-        sourceCalendar.timeZone = sourceZone
-        return sourceCalendar.date(from: components)
+        guard let localWallClock, let offset else { return nil }
+        return localWallClock.absoluteDate(sourceOffsetSeconds: offset)
     }
 
-    private func adjustedDate(
-        _ localDate: Date?,
+    private func adjustedWallClock(
+        _ local: WallClockDateTime?,
         sourceOffsetSeconds: Int?,
         timeZoneOverride: TimeZone?
-    ) -> Date? {
-        guard let localDate else { return nil }
+    ) -> WallClockDateTime? {
+        guard let local else { return nil }
         guard let timeZoneOverride,
               let sourceOffsetSeconds else {
-            return localDate
+            return local
         }
 
-        return convertedWallClockDate(
-            localDate,
+        return convertedWallClock(
+            local,
             sourceOffsetSeconds: sourceOffsetSeconds,
             targetTimeZone: timeZoneOverride
         )
     }
 
-    private func convertedWallClockDate(
-        _ localDate: Date,
+    private func convertedWallClock(
+        _ local: WallClockDateTime,
         sourceOffsetSeconds: Int,
         targetTimeZone: TimeZone
-    ) -> Date? {
-        let components = calendar.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second, .nanosecond],
-            from: localDate
-        )
-
-        guard let sourceTimeZone = TimeZone(
-            secondsFromGMT: sourceOffsetSeconds
-        ) else {
-            return localDate
+    ) -> WallClockDateTime {
+        guard let absoluteDate = local.absoluteDate(sourceOffsetSeconds: sourceOffsetSeconds) else {
+            return local
         }
-
-        var sourceCalendar = Calendar(identifier: .gregorian)
-        sourceCalendar.locale = Locale(identifier: "en_US_POSIX")
-        sourceCalendar.timeZone = sourceTimeZone
-
-        guard let absoluteDate = sourceCalendar.date(from: components) else {
-            return localDate
-        }
-
-        var targetCalendar = Calendar(identifier: .gregorian)
-        targetCalendar.locale = Locale(identifier: "en_US_POSIX")
-        targetCalendar.timeZone = CaptureTimeZonePolicy(
+        let effectiveZone = CaptureTimeZonePolicy(
             timeZone: targetTimeZone,
             applyDaylightSavingTime: applyDaylightSavingTime
         ).effectiveTimeZone(on: absoluteDate)
-        let targetComponents = targetCalendar.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second, .nanosecond],
-            from: absoluteDate
-        )
-
-        var wallClockCalendar = calendar
-        wallClockCalendar.timeZone = calendar.timeZone
-        return wallClockCalendar.date(from: targetComponents) ?? localDate
+        return WallClockDateTime(from: absoluteDate, timeZone: effectiveZone)
     }
 
     private func firstMetadataDateValue(
@@ -755,10 +1004,10 @@ struct StageOneAnalyzer {
     ) -> MetadataDateValue? {
         for key in keys {
             guard let value = record[key] as? String,
-                  let date = parseMetadataDate(value) else {
+                  let wallClock = parseMetadataWallClock(value) else {
                 continue
             }
-            return MetadataDateValue(date: date, key: key)
+            return MetadataDateValue(wallClock: wallClock, key: key)
         }
 
         return nil
@@ -772,18 +1021,21 @@ struct StageOneAnalyzer {
         }
 
         let sourceURL = URL(fileURLWithPath: sourcePath)
-        guard mediaKind(for: sourceURL.pathExtension) != .video,
-              let localDate = metadataDateValue(
+        let kind = mediaKind(for: sourceURL.pathExtension)
+        guard kind != .video,
+              let wallClock = metadataDateValue(
                 from: record,
-                kind: mediaKind(for: sourceURL.pathExtension)
-              )?.date else {
+                kind: kind
+              )?.wallClock else {
             return nil
         }
 
         return TimeZoneAnchor(
             sourceURL: sourceURL,
-            localDate: localDate,
-            offsetSeconds: metadataOffsetSeconds(from: record)
+            wallClock: wallClock,
+            utcDate: wallClock.utcDate,
+            offsetSeconds: metadataOffsetSeconds(from: record),
+            sequence: filenameSequence(in: sourceURL.deletingPathExtension().lastPathComponent)
         )
     }
 
@@ -814,27 +1066,26 @@ struct StageOneAnalyzer {
 
         // Family 5 records the metadata path. Keep the WorldTime base offset
         // paired with its own DST flag, not a duplicate NikonTags effective offset.
-        let worldTimeKeys = record.keys.sorted().filter {
-            $0.contains("WorldTime") && $0.hasSuffix(":TimeZone")
-        }
-        for key in worldTimeKeys {
+        let sortedKeys = record.keys.sorted()
+        let timeZoneKeys = sortedKeys.filter { $0.hasSuffix(":TimeZone") }
+        for key in timeZoneKeys where key.contains("WorldTime") {
             guard let text = record[key] as? String,
                   let base = parseTimeZoneOffset(text) else { continue }
-            if let daylight = pairedNikonDaylightSavings(for: key, in: record) {
+            if let daylight = pairedNikonDaylightSavings(for: key, in: record, sortedKeys: sortedKeys) {
                 return base + (nikonDaylightSavings(daylight) ? 3600 : 0)
             }
         }
         // Older metadata records may have a Nikon group without a path.
-        for key in record.keys.sorted() where key.hasSuffix(":TimeZone") && key.contains("Nikon") {
+        for key in timeZoneKeys where key.contains("Nikon") {
             guard let text = record[key] as? String,
                   let offset = parseTimeZoneOffset(text) else { continue }
-            if let daylight = pairedNikonDaylightSavings(for: key, in: record) {
+            if let daylight = pairedNikonDaylightSavings(for: key, in: record, sortedKeys: sortedKeys) {
                 return offset + (nikonDaylightSavings(daylight) ? 3600 : 0)
             }
         }
         // NikonTags outside WorldTime can carry an already effective offset.
         // Never attach another group's DST flag to that value.
-        for key in record.keys.sorted() where key.hasSuffix(":TimeZone") {
+        for key in timeZoneKeys {
             if let text = record[key] as? String,
                let offset = parseTimeZoneOffset(text) { return offset }
         }
@@ -852,14 +1103,15 @@ struct StageOneAnalyzer {
         return ["yes", "on", "1", "true"].contains((value as? String)?.lowercased() ?? "")
     }
 
-    private func pairedNikonDaylightSavings(for offsetKey: String, in record: [String: Any]) -> Any? {
+    private func pairedNikonDaylightSavings(for offsetKey: String, in record: [String: Any], sortedKeys: [String]) -> Any? {
         func source(_ key: String) -> [String] {
             key.split(separator: ":").dropLast().map(String.init).filter {
                 !$0.hasPrefix("Copy")
             }
         }
-        return record.keys.sorted().first {
-            $0.hasSuffix(":DaylightSavings") && source($0) == source(offsetKey)
+        let targetSource = source(offsetKey)
+        return sortedKeys.first {
+            $0.hasSuffix(":DaylightSavings") && source($0) == targetSource
         }.flatMap { record[$0] }
     }
 
@@ -891,15 +1143,19 @@ struct StageOneAnalyzer {
     }
 
     private func timeZoneSuffixSeconds(in value: String) -> Int? {
-        guard let range = value.range(
-            of: #"([+-]\d{2}:?\d{2}|Z)$"#,
-            options: .regularExpression
-        ) else {
-            return nil
+        let bytes = Array(value.utf8)
+        let n = bytes.count
+        guard n >= 1 else { return nil }
+        if bytes[n - 1] == 90 { // 'Z'
+            return 0
         }
-
-        let suffix = String(value[range])
-        return suffix == "Z" ? 0 : parseTimeZoneOffset(suffix)
+        if n >= 6 && (bytes[n - 6] == 43 || bytes[n - 6] == 45) && bytes[n - 3] == 58 {
+            return parseTimeZoneOffset(String(decoding: bytes[(n - 6)..<n], as: UTF8.self))
+        }
+        if n >= 5 && (bytes[n - 5] == 43 || bytes[n - 5] == 45) {
+            return parseTimeZoneOffset(String(decoding: bytes[(n - 5)..<n], as: UTF8.self))
+        }
+        return nil
     }
 
     private func parseTimeZoneOffset(_ value: String) -> Int? {
@@ -920,17 +1176,8 @@ struct StageOneAnalyzer {
 
     private func makeTimeZoneSummaries(
         fileURLs: [URL],
-        metadataRecords: [[String: Any]]
+        recordsByPath: [String: [String: Any]]
     ) -> [CaptureTimeZoneSummary] {
-        let recordsByPath: [String: [String: Any]] = Dictionary(
-            uniqueKeysWithValues: metadataRecords.compactMap { record in
-                guard let sourcePath = record["SourceFile"] as? String else {
-                    return nil
-                }
-                return (pathKey(URL(fileURLWithPath: sourcePath)), record)
-            }
-        )
-
         var counts: [String: TimeZoneCount] = [:]
 
         for fileURL in fileURLs {
@@ -980,15 +1227,12 @@ struct StageOneAnalyzer {
     private func unknownTimeZoneSummaries(
         for fileURLs: [URL]
     ) -> [CaptureTimeZoneSummary] {
-        let imageCount = fileURLs.filter {
-            guard let kind = mediaKind(for: $0.pathExtension) else {
-                return false
-            }
-            return kind != .video
-        }.count
-        let videoCount = fileURLs.filter {
-            mediaKind(for: $0.pathExtension) == .video
-        }.count
+        var imageCount = 0
+        var videoCount = 0
+        for fileURL in fileURLs {
+            guard let kind = mediaKind(for: fileURL.pathExtension) else { continue }
+            if kind == .video { videoCount += 1 } else { imageCount += 1 }
+        }
 
         guard imageCount + videoCount > 0 else { return [] }
         return [
@@ -1001,19 +1245,22 @@ struct StageOneAnalyzer {
     }
 
     private func closestTimeZoneAnchor(
-        to videoDate: Date,
+        to videoWallClock: WallClockDateTime,
         sourceURL: URL,
         among anchors: [TimeZoneAnchor]
     ) -> TimeZoneAnchor? {
+        let videoUTC = videoWallClock.utcDate
         let usableAnchors = anchors.filter { $0.offsetSeconds != nil }
         let sameDayAnchors = usableAnchors.filter {
-            calendar.isDate($0.localDate, inSameDayAs: videoDate)
+            $0.wallClock.year == videoWallClock.year
+            && $0.wallClock.month == videoWallClock.month
+            && $0.wallClock.day == videoWallClock.day
         }
 
         if let sameDay = bestAnchor(
             in: sameDayAnchors,
             sourceURL: sourceURL,
-            referenceDates: [videoDate]
+            referenceUTC: videoUTC
         ) {
             return sameDay
         }
@@ -1021,7 +1268,7 @@ struct StageOneAnalyzer {
         guard let closest = bestAnchor(
             in: usableAnchors,
             sourceURL: sourceURL,
-            referenceDates: [videoDate]
+            referenceUTC: videoUTC
         ) else {
             return nil
         }
@@ -1029,7 +1276,7 @@ struct StageOneAnalyzer {
         // A nearby photo is useful for timezone recovery after transcoding,
         // but a week-wide window can accidentally mix separate trips.
         let maximumDistance: TimeInterval = 48 * 60 * 60
-        guard abs(closest.localDate.timeIntervalSince(videoDate))
+        guard abs(closest.utcDate.timeIntervalSince(videoUTC))
                 <= maximumDistance else {
             return nil
         }
@@ -1037,28 +1284,10 @@ struct StageOneAnalyzer {
         return closest
     }
 
-    private func closestSameDayAnchor(
-        toEither firstDate: Date,
-        or secondDate: Date,
-        sourceURL: URL,
-        among anchors: [TimeZoneAnchor]
-    ) -> TimeZoneAnchor? {
-        let sameDayAnchors = anchors.filter {
-            calendar.isDate($0.localDate, inSameDayAs: firstDate)
-            || calendar.isDate($0.localDate, inSameDayAs: secondDate)
-        }
-
-        return bestAnchor(
-            in: sameDayAnchors,
-            sourceURL: sourceURL,
-            referenceDates: [firstDate, secondDate]
-        )
-    }
-
     private func bestAnchor(
         in anchors: [TimeZoneAnchor],
         sourceURL: URL,
-        referenceDates: [Date]
+        referenceUTC: Date
     ) -> TimeZoneAnchor? {
         guard !anchors.isEmpty else { return nil }
 
@@ -1066,49 +1295,32 @@ struct StageOneAnalyzer {
         let sourceSequence = filenameSequence(in: sourceStem)
 
         return anchors.min { left, right in
-            let leftSequenceDistance = sequenceDistance(
-                sourceSequence,
-                filenameSequence(
-                    in: left.sourceURL.deletingPathExtension().lastPathComponent
-                )
-            )
-            let rightSequenceDistance = sequenceDistance(
-                sourceSequence,
-                filenameSequence(
-                    in: right.sourceURL.deletingPathExtension().lastPathComponent
-                )
-            )
+            let leftSequenceDistance = sequenceDistance(sourceSequence, left.sequence)
+            let rightSequenceDistance = sequenceDistance(sourceSequence, right.sequence)
 
             if leftSequenceDistance != rightSequenceDistance {
                 return leftSequenceDistance < rightSequenceDistance
             }
 
-            let leftTimeDistance = referenceDates.map {
-                abs(left.localDate.timeIntervalSince($0))
-            }.min() ?? .greatestFiniteMagnitude
-            let rightTimeDistance = referenceDates.map {
-                abs(right.localDate.timeIntervalSince($0))
-            }.min() ?? .greatestFiniteMagnitude
-
-            return leftTimeDistance < rightTimeDistance
+            return abs(left.utcDate.timeIntervalSince(referenceUTC))
+                < abs(right.utcDate.timeIntervalSince(referenceUTC))
         }
     }
 
     private func filenameSequence(
         in stem: String
     ) -> FilenameSequence? {
-        guard let range = stem.range(
-            of: #"\d+$"#,
-            options: .regularExpression
-        ),
-        let number = Int(stem[range]) else {
+        let chars = Array(stem)
+        let end = chars.count
+        var start = end
+        while start > 0 && chars[start - 1].isASCII && chars[start - 1].isNumber {
+            start -= 1
+        }
+        guard start < end, let number = Int(String(chars[start..<end])) else {
             return nil
         }
 
-        let prefix = String(stem[..<range.lowerBound]).folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: .current
-        )
+        let prefix = MediaPathKey.normalizedStem(String(chars[..<start]))
         return FilenameSequence(prefix: prefix, number: number)
     }
 
@@ -1122,10 +1334,10 @@ struct StageOneAnalyzer {
         return abs(first.number - second.number)
     }
     
-    private func imageCaptureDate(
+    private func imageCaptureWallClock(
         from url: URL,
         kind: MediaKind
-    ) -> Date? {
+    ) -> WallClockDateTime? {
         guard kind != .video,
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(
@@ -1164,65 +1376,38 @@ struct StageOneAnalyzer {
         }
         
         for dateText in dateTexts {
-            if let date = parseMetadataDate(dateText) {
-                return date
+            if let wallClock = parseMetadataWallClock(dateText) {
+                return wallClock
             }
         }
         
         return nil
     }
     
-    private func parseMetadataDate(_ value: String) -> Date? {
-        if let date = dateParsingCache?.dates[value] { return date }
+    private func parseMetadataWallClock(_ value: String) -> WallClockDateTime? {
+        if let cached = dateParsingCache?.wallClocks[value] { return cached }
         if dateParsingCache?.invalid.contains(value) == true { return nil }
-        // A filename should keep the wall-clock time recorded at the capture
-        // location. Do not convert it to the Mac's current time zone.
-        let localCaptureValue = value.replacingOccurrences(
-            of: #"([+-]\d{2}:?\d{2}|Z)$"#,
-            with: "",
-            options: .regularExpression
-        )
-
-        let formats = [
-            "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
-            "yyyy-MM-dd'T'HH:mm:ss.SSS",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy:MM:dd HH:mm:ss.SSSSSS",
-            "yyyy:MM:dd HH:mm:ss.SSS",
-            "yyyy:MM:dd HH:mm:ss",
-        ]
-        
-        for format in formats {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = calendar.timeZone
-            formatter.dateFormat = format
-            formatter.isLenient = false
-            
-            if let date = formatter.date(from: localCaptureValue) {
-                dateParsingCache?.dates[value] = date
-                return date
-            }
+        if let parsed = WallClockDateTime.parse(value) {
+            dateParsingCache?.wallClocks[value] = parsed
+            return parsed
         }
-        
         dateParsingCache?.invalid.insert(value)
         return nil
     }
     
     private func mediaKind(for fileExtension: String) -> MediaKind? {
-        
         let ext = fileExtension.lowercased()
-        
-        if Self.jpegExtensions.contains(ext) {
-            return .jpeg
-        }
-        if Self.rawExtensions.contains(ext) {
-            return .raw
-        }
-        if Self.videoExtensions.contains(ext) {
-            return .video
-        }
+        if Self.jpegExtensions.contains(ext) { return .jpeg }
+        if Self.heicExtensions.contains(ext) { return .heic }
+        if Self.avifExtensions.contains(ext) { return .avif }
+        if Self.pngExtensions.contains(ext) { return .png }
+        if Self.tiffExtensions.contains(ext) { return .tiff }
+        if Self.webpExtensions.contains(ext) { return .webp }
+        if Self.gifExtensions.contains(ext) { return .gif }
+        if Self.jxlExtensions.contains(ext) { return .jxl }
+        if Self.bmpExtensions.contains(ext) { return .bmp }
+        if Self.rawExtensions.contains(ext) { return .raw }
+        if Self.videoExtensions.contains(ext) { return .video }
         return nil
     }
     
@@ -1230,13 +1415,15 @@ struct StageOneAnalyzer {
     
     private func makeShots(from items: [MediaItem]) -> [MediaShot] {
         let groups = Dictionary(grouping: items) {
-            $0.originalStem.folding(
-                options: [.caseInsensitive, .diacriticInsensitive],
-                locale: .current
-            )
+            MediaPathKey.normalizedStem($0.originalStem)
         }
         
         let sortedGroups = groups.values.sorted { left, right in
+            let leftWall = left.compactMap(\.captureWallClock).min()
+            let rightWall = right.compactMap(\.captureWallClock).min()
+            if let leftWall, let rightWall, leftWall != rightWall {
+                return leftWall < rightWall
+            }
             let leftDate = left.map(\.captureDate).min() ?? .distantPast
             let rightDate = right.map(\.captureDate).min() ?? .distantPast
             
@@ -1256,14 +1443,14 @@ struct StageOneAnalyzer {
                 ) == .orderedAscending
             }
             let stem = sortedItems.first?.originalStem ?? ""
+            let earliestWall = sortedItems.compactMap(\.captureWallClock).min()
+            let earliestDate = sortedItems.map(\.captureDate).min() ?? .distantPast
             
             return MediaShot(
-                id: stem.folding(
-                    options: [.caseInsensitive, .diacriticInsensitive],
-                    locale: .current
-                ),
+                id: MediaPathKey.normalizedStem(stem),
                 originalStem: stem,
-                captureDate: sortedItems.map(\.captureDate).min() ?? .distantPast,
+                captureDate: earliestDate,
+                captureWallClock: earliestWall,
                 sequenceIndex: offset + 1,
                 items: sortedItems
             )
@@ -1276,25 +1463,44 @@ struct StageOneAnalyzer {
         shots: [MediaShot],
         folderURL: URL,
         renameTemplate: String,
-        renameEnabled: Bool
+        renameEnabled: Bool,
+        sortIntoSubfolders: Bool
     ) -> [RenamePlanItem] {
         shots.flatMap { shot in
             shot.items.map { item in
                 let shouldRename = renameEnabled
                 && !hasDatePrefix(item.originalStem)
-                let destinationFolder = folderURL.appendingPathComponent(
-                    classificationFolderName(for: item.kind),
+                let destinationFolder = sortIntoSubfolders
+                ? folderURL.appendingPathComponent(
+                    item.kind.classificationFolderName,
                     isDirectory: true
                 )
+                : folderURL
                 let destinationFilename: String
                 if shouldRename {
-                    destinationFilename = RenameTemplateParser.render(
-                        template: renameTemplate,
-                        date: shot.captureDate,
-                        originalStem: item.originalStem,
-                        sequenceIndex: shot.sequenceIndex,
-                        fileExtension: item.fileExtension
-                    )
+                    if let wall = shot.captureWallClock {
+                        destinationFilename = RenameTemplateParser.render(
+                            template: renameTemplate,
+                            year: wall.year,
+                            month: wall.month,
+                            day: wall.day,
+                            hour: wall.hour,
+                            minute: wall.minute,
+                            second: wall.second,
+                            originalStem: item.originalStem,
+                            sequenceIndex: shot.sequenceIndex,
+                            fileExtension: item.fileExtension
+                        )
+                    } else {
+                        destinationFilename = RenameTemplateParser.render(
+                            template: renameTemplate,
+                            date: shot.captureDate,
+                            originalStem: item.originalStem,
+                            sequenceIndex: shot.sequenceIndex,
+                            fileExtension: item.fileExtension,
+                            calendar: calendar
+                        )
+                    }
                 } else {
                     destinationFilename = item.sourceURL.lastPathComponent
                 }
@@ -1312,33 +1518,37 @@ struct StageOneAnalyzer {
             }
         }
     }
-
-    private func classificationFolderName(for kind: MediaKind) -> String {
-        switch kind {
-        case .jpeg:
-            return "JPG"
-        case .raw:
-            return "RAW"
-        case .video:
-            return "VIDEO"
-        }
-    }
     
-    /// stem의 시작이 유효한 YYMMDD 또는 YYYYMMDD 날짜이면 rename을 건너뜁니다.
+    /// stem의 시작이 유효한 YYMMDD 또는 YYYYMMDD 날짜(적절한 경계 포함)이면 rename을 건너뜁니다.
+    /// 유닉스 타임스탬프(예: 1705012345)나 9~10자리 숫자 ID의 오탐을 방지합니다.
     private func hasDatePrefix(_ stem: String) -> Bool {
-        let digits = String(stem.prefix { $0.isNumber })
-        
-        if digits.count >= 8,
-           isValidDatePrefix(String(digits.prefix(8)), fourDigitYear: true) {
-            return true
+        let digits = String(stem.prefix { $0.isASCII && $0.isNumber })
+        let count = digits.count
+
+        if count == 8 || (count == 14 && isValidTimeDigits(String(digits.dropFirst(8)))) {
+            if isValidDatePrefix(String(digits.prefix(8)), fourDigitYear: true) {
+                return true
+            }
         }
-        
-        if digits.count >= 6,
-           isValidDatePrefix(String(digits.prefix(6)), fourDigitYear: false) {
-            return true
+
+        if count == 6 || (count == 12 && isValidTimeDigits(String(digits.dropFirst(6)))) {
+            if isValidDatePrefix(String(digits.prefix(6)), fourDigitYear: false) {
+                return true
+            }
         }
-        
+
         return false
+    }
+
+    private func isValidTimeDigits(_ value: String) -> Bool {
+        let chars = Array(value)
+        guard chars.count == 6,
+              let hh = Int(String(chars[0..<2])),
+              let mm = Int(String(chars[2..<4])),
+              let ss = Int(String(chars[4..<6])) else {
+            return false
+        }
+        return (0...23).contains(hh) && (0...59).contains(mm) && (0...59).contains(ss)
     }
     
     private func isValidDatePrefix(
@@ -1361,32 +1571,28 @@ struct StageOneAnalyzer {
         }
         
         let year = fourDigitYear ? parsedYear : 2000 + parsedYear
-        let components = DateComponents(
-            calendar: calendar,
-            timeZone: calendar.timeZone,
-            year: year,
-            month: month,
-            day: day
-        )
-        
-        guard let date = calendar.date(from: components) else {
+        guard (1970...2099).contains(year), (1...12).contains(month), day >= 1 else {
             return false
         }
-        
-        let checked = calendar.dateComponents(
-            [.year, .month, .day],
-            from: date
-        )
-        return checked.year == year
-        && checked.month == month
-        && checked.day == day
+        let maxDay: Int
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: maxDay = 31
+        case 4, 6, 9, 11: maxDay = 30
+        case 2:
+            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            maxDay = leap ? 29 : 28
+        default: maxDay = 0
+        }
+        return day <= maxDay
     }
     
     // MARK: - Collision check
     
     private func findCollisions(
         in plan: [RenamePlanItem],
-        preserveOriginals: Bool
+        preserveOriginals: Bool,
+        updateCaptureMetadata: Bool,
+        timeZoneOverride: TimeZone?
     ) -> [RenameCollision] {
         let groupedByDestination = Dictionary(grouping: plan) {
             pathKey($0.destinationURL)
@@ -1434,6 +1640,20 @@ struct StageOneAnalyzer {
                 )
             }
         }
+
+        if preserveOriginals && updateCaptureMetadata && timeZoneOverride != nil {
+            for item in plan where pathKey(item.mediaItem.sourceURL) == pathKey(item.destinationURL) {
+                let destinationKey = pathKey(item.destinationURL)
+                guard !duplicatedKeys.contains(destinationKey) else { continue }
+                collisions.append(
+                    RenameCollision(
+                        destinationURL: item.destinationURL,
+                        sourceURLs: [item.mediaItem.sourceURL],
+                        reason: "Cannot update metadata at the original path while Preserve Originals is enabled. Enable Sort into Subfolders by Format or Rename Files."
+                    )
+                )
+            }
+        }
         
         return collisions.sorted {
             $0.destinationURL.path.localizedStandardCompare(
@@ -1443,18 +1663,18 @@ struct StageOneAnalyzer {
     }
     
     private func pathKey(_ url: URL) -> String {
-        url.standardizedFileURL.path.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: .current
-        )
+        MediaPathKey.normalized(url)
     }
 
     private func exifToolVersion(
         executableURL: URL,
-        libraryURL: URL
+        libraryURL: URL,
+        cancellationToken: WorkCancellationToken?
     ) throws -> String? {
         let result = try ExifToolProcessRunner.run(arguments: [executableURL.path, "-ver"],
-            libraryURL: libraryURL, stage: "1/3 ExifTool version query", filenames: [executableURL.lastPathComponent])
+            libraryURL: libraryURL, stage: "1/3 ExifTool version query", filenames: [executableURL.lastPathComponent],
+            cancelled: cancellationToken.map { token in { token.isCancelled } },
+            timeout: 30)
         guard result.status == 0 else {
             throw NSError(domain: "Photomuri.ExifToolExit", code: Int(result.status), userInfo: [
                 NSLocalizedDescriptionKey: "1/3 ExifTool version query — \(executableURL.lastPathComponent): exit \(result.status). \(result.error)"
@@ -1518,12 +1738,12 @@ struct StageOneAnalyzer {
     }
 
     private struct MetadataDateValue {
-        let date: Date
+        let wallClock: WallClockDateTime
         let key: String
     }
 
     private final class DateParsingCache {
-        var dates: [String: Date] = [:]
+        var wallClocks: [String: WallClockDateTime] = [:]
         var invalid: Set<String> = []
     }
 
@@ -1536,7 +1756,7 @@ struct StageOneAnalyzer {
     }
 
     private struct ExifToolMetadata {
-        let captureDates: [String: Date]
+        let captureWallClocks: [String: WallClockDateTime]
         let timeZoneSummaries: [CaptureTimeZoneSummary]
         let warnings: [MetadataReadWarning]
         let exifToolVersion: String?
@@ -1552,8 +1772,10 @@ struct StageOneAnalyzer {
 
     private struct TimeZoneAnchor {
         let sourceURL: URL
-        let localDate: Date
+        let wallClock: WallClockDateTime
+        let utcDate: Date
         let offsetSeconds: Int?
+        let sequence: FilenameSequence?
     }
 
     private struct FilenameSequence {
@@ -1566,7 +1788,39 @@ struct StageOneAnalyzer {
     ]
 
     private static let jpegExtensions: Set<String> = [
-        "jpg", "jpeg"
+        "jpg", "jpeg", "jpe"
+    ]
+
+    private static let heicExtensions: Set<String> = [
+        "heic", "heif", "hif"
+    ]
+
+    private static let avifExtensions: Set<String> = [
+        "avif"
+    ]
+
+    private static let pngExtensions: Set<String> = [
+        "png"
+    ]
+
+    private static let tiffExtensions: Set<String> = [
+        "tif", "tiff"
+    ]
+
+    private static let webpExtensions: Set<String> = [
+        "webp"
+    ]
+
+    private static let gifExtensions: Set<String> = [
+        "gif"
+    ]
+
+    private static let jxlExtensions: Set<String> = [
+        "jxl"
+    ]
+
+    private static let bmpExtensions: Set<String> = [
+        "bmp"
     ]
     
     private static let rawExtensions: Set<String> = [
@@ -1582,6 +1836,7 @@ struct StageOneAnalyzer {
     /// Read/classify support exists, but ExifTool 13.59 does not write these
     /// containers directly. Stage 2 stores requested metadata in XMP instead.
     private static let sidecarOnlyMetadataExtensions: Set<String> = [
+        "bmp",
         "3fr", "kdc", "srf",
         "avi", "mkv", "mts", "m2ts", "webm"
     ]

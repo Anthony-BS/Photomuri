@@ -3,22 +3,6 @@ import ImageIO
 import UniformTypeIdentifiers
 import Darwin
 
-enum EfficientImageFormat: String, CaseIterable, Identifiable {
-    case heic
-    case avif
-
-    var id: String { rawValue }
-    var displayName: String { rawValue.uppercased() }
-    var typeIdentifier: String {
-        switch self {
-        case .heic: return "public.heic"
-        case .avif: return "public.avif"
-        }
-    }
-    var folderName: String { displayName }
-    var fileExtension: String { rawValue }
-}
-
 struct StageThreeResult {
     let convertedCount: Int
     let skippedCount: Int
@@ -94,11 +78,15 @@ struct HEICConverter {
     }
 
     /// shot당 선택한 고효율 이미지 한 장을 만듭니다.
-    /// Converts only shots containing a JPEG; RAW-only shots are skipped.
+    /// When convertOnlyJPEG is true, converts only shots containing a JPEG.
+    /// When false, converts any eligible still image format (excluding RAW/video
+    /// and shots that already contain the target format).
+    /// Output always goes into a HEIC/AVIF subfolder inside the working folder.
     func convert(
         stageOneResult: StageOneResult,
         format: EfficientImageFormat,
         quality: Int,
+        convertOnlyJPEG: Bool = true,
         cancellationToken: WorkCancellationToken? = nil,
         progress: ProgressHandler? = nil
     ) throws -> StageThreeResult {
@@ -118,25 +106,18 @@ struct HEICConverter {
 
         for shot in stageOneResult.shots {
             try cancellationToken?.check()
-            let candidates = shot.items
-                .filter { $0.kind == .jpeg }
-                .sorted { left, right in
-                    left.sourceURL.lastPathComponent
-                        .localizedStandardCompare(
-                            right.sourceURL.lastPathComponent
-                        ) == .orderedAscending
-                }
 
-
-            guard let selectedItem = candidates.first,
+            guard let selectedItem = shot.conversionCandidate(
+                for: format,
+                convertOnlyJPEG: convertOnlyJPEG
+            ),
                   let renamePlan = planByMediaID[selectedItem.id] else {
                 continue
             }
 
             let inputURL = renamePlan.destinationURL
-            let workFolderURL = inputURL
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
+            let workFolderURL = stageOneResult.workFolderURL
+                ?? inputURL.deletingLastPathComponent().deletingLastPathComponent()
             let outputFolderURL = workFolderURL.appendingPathComponent(
                 format.folderName,
                 isDirectory: true
@@ -192,9 +173,9 @@ struct HEICConverter {
                 defer { group.leave() }
                 let worker = HEICConverter(fileManager: FileManager(), bundle: bundle, workerCount: 1)
                 // A session must never be shared by concurrent AVIF writers.
-                let rotationSession = format == .avif ? bundle.url(
-                    forResource: "exiftool", withExtension: nil, subdirectory: "ExifTool"
-                ).map { ExifToolSession(toolURL: $0) } : nil
+                let rotationSession = format == .avif
+                    ? ExifToolBundleLocator.locate(in: bundle).map { ExifToolSession(toolURL: $0.executableURL) }
+                    : nil
                 defer { rotationSession?.close() }
                 let cancelled = { state.stop.isCancelled || cancellationToken?.isCancelled == true }
                 while let index = state.claim(cancelled: cancelled()) {
@@ -450,9 +431,6 @@ struct HEICConverter {
     }
 
     private func pathKey(_ url: URL) -> String {
-        url.standardizedFileURL.path.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: .current
-        )
+        MediaPathKey.normalized(url)
     }
 }

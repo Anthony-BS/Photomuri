@@ -41,6 +41,29 @@ swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
 
 Generated JPEG fixtures check bounded concurrency, portrait orientation, capture metadata, progress, cancellation and partial-output cleanup for both formats.
 
+## Multi-format, sorting, stability, and performance suites
+
+```sh
+swiftc -Onone Models/MediaModels.swift Core/PresetStore.swift \
+  Core/CaptureTimeZonePolicy.swift Core/RenameTemplateParser.swift \
+  Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift HEICConverter.swift \
+  Tests/MultiFormatAndSortingTests.swift -o /tmp/PhotomuriTests/multiformat
+/tmp/PhotomuriTests/multiformat /tmp/PhotomuriBuild/Build/Products/Debug/Photomuri.app
+
+swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
+  Core/RenameTemplateParser.swift Core/RenameTemplateValidator.swift \
+  Core/TimeZoneCatalog.swift Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift \
+  Tests/StabilityFixesTests.swift -o /tmp/PhotomuriTests/stability
+/tmp/PhotomuriTests/stability /tmp/PhotomuriBuild/Build/Products/Debug/Photomuri.app Resources/TimeZoneCities.json
+
+swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
+  Core/RenameTemplateParser.swift Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift \
+  Tests/PerformanceOptimizationTests.swift -o /tmp/PhotomuriTests/perf
+/tmp/PhotomuriTests/perf /tmp/PhotomuriBuild/Build/Products/Debug/Photomuri.app
+```
+
+These verify mixed JPG/HEIC/PNG/TIFF/AVIF handling, **Sort into Subfolders by Format** × **Preserve Originals** combinations, **Convert Image** with **Convert only JPEG** on/off, DST spring-forward wall-clock parsing, `hasDatePrefix` heuristics, forbidden template characters, Stage 1 live cancellation, fast parallel ImageIO analysis, Stage 2 direct moves, and sidecar-only video moves.
+
 ## Additional diagnostics
 
 `PhotomuriRegressionTests.swift`, `TimeZonePipelineTests.swift` and `AnalysisCacheTests.swift` can be compiled with the same source list as the conversion suite, substituting the test file. They check Nikon/DST interpretation, time-zone write/read behavior and safe analysis-cache reuse.

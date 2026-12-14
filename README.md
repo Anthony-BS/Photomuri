@@ -2,7 +2,7 @@
 
 [Support BYAstra on Buy Me a Coffee](https://buymeacoffee.com/byastra) · [BYAstra website](https://byastra.netlify.app)
 
-Photomuri is a free, native macOS app by **BYAstra** for organizing photos and videos. Rename media by capture time, review time zones, sort files by format, and create smaller HEIC or AVIF versions of your JPGs—all on your Mac.
+Photomuri is a free, native macOS app by **BYAstra** for organizing photos and videos. Rename media by capture time, review time zones, optionally sort files into format subfolders, and create smaller HEIC or AVIF versions of your images—all on your Mac.
 
 The app is free to use. If it makes your day easier, voluntary donations help support its development. There is no payment required to use Photomuri.
 
@@ -20,15 +20,16 @@ Current app version: **1.0, build 5**.
 
 ## Features
 
-- **Rename Files:** customizable capture-time templates, original names, literal text and per-shot sequences. JPG/RAW pairs share the same shot sequence.
-- **Format folders:** organize media into subfolders by file format.
+- **Broad format support:** processes still images (`JPG`/`JPEG`/`JPE`, `HEIC`/`HEIF`/`HIF`, `AVIF`, `PNG`, `TIF`/`TIFF`, `WebP`, `GIF`, `JXL`, `BMP`), common RAW formats (`NEF`, `ARW`, `CR2`, `CR3`, `DNG`, `RAF`, `RW2`, etc.), and videos (`MOV`, `MP4`, `M4V`, `AVI`, `MKV`, `MTS`, `M2TS`, `WEBM`). Unsupported files are ignored and reported in the completion summary.
+- **Rename Files:** customizable capture-time templates, original names, literal text, and per-shot sequences. Image/RAW pairs with the same stem share one shot sequence. Uses DST-safe capture wall-clock timestamps and validates against forbidden filename characters (`/`, `:`, line breaks, leading `.`).
+- **Sort into Subfolders by Format:** enabled by default (`JPG`, `HEIC`, `PNG`, `TIFF`, `RAW`, `VIDEO`, etc.), even for rename-only runs. Turn it off to rename or update files directly inside the working folder without creating format subfolders.
 - **Time zones:** review recorded offsets, choose another region, and control daylight saving time. City and country search uses a bundled catalog; time-zone rules come from macOS.
-- **Metadata updates:** optionally update supported photo, RAW and video metadata to match a selected time zone. Formats without direct writing support use sidecars where supported.
-- **Convert JPGs:** create separate HEIC or AVIF files from JPG/JPEG shots. RAW-only shots and videos are skipped. Conversion does not replace the JPGs.
-- **Preserve Originals:** leave source media in place and process copies instead.
-- **Performance:** independently set Rename/Metadata and Convert workers using text fields or up/down arrows. Each defaults to 4 and is limited to 1 through the active CPU count.
-- **Presets:** save reusable settings while keeping your last-used configuration between launches.
-- **Conveniences:** folder drag and drop, file-count progress, a completion summary, result-folder opening and detailed log export.
+- **Metadata updates:** optionally update supported photo (including `JPG`, `HEIC`/`HEIF`/`HIF`, `AVIF`, `PNG`, `TIFF`, `WebP`, `GIF`, `JXL`), RAW, and video metadata to match a selected time zone. Formats without embedded-write support (`BMP`, `MKV`, `AVI`, `SRF`, etc.) use XMP sidecars.
+- **Convert Image:** create separate `HEIC` or `AVIF` files inside a `HEIC` or `AVIF` subfolder of the working folder (even when **Sort into Subfolders by Format** is off). Includes a **Convert only JPEG** option (on by default); turn it off to convert all supported still image formats. Shots already in the target format, RAW-only shots, and videos are skipped. Conversion does not replace your source images.
+- **Preserve Originals:** leave source media unchanged in the working folder and process copies instead.
+- **Performance:** independently set Rename/Metadata and Convert workers using text fields or up/down arrows. Each defaults to 4 and is limited to 1 through the active CPU count. When time-zone review is off and no videos require photo anchors, still images use fast parallel native Apple ImageIO analysis.
+- **Presets:** save reusable settings (including **Convert only JPEG** and **Sort into Subfolders by Format**) while keeping your last-used configuration between launches.
+- **Conveniences:** folder drag and drop, throttled file-count progress, a completion summary with unsupported-file reporting, result-folder opening, and detailed log export.
 - **Finder service:** the bundled “Organize with Photomuri” service sets the selected folder as Location. You still click Start in the app.
 
 Media processing works offline. Photomuri uses bundled ExifTool for metadata and Apple ImageIO for image conversion. It does not upload your media; website and donation links open external sites only when you choose them.
@@ -52,7 +53,7 @@ The current downloadable build is **ad-hoc signed, not Developer ID signed or no
 
 ### Defaults
 
-The Default preset enables renaming, JPG conversion, time-zone review and time-zone metadata updates. It uses HEIC, quality 85, the template below and 4/4 workers. Preserve Originals is off. Metadata updates apply when a different time zone is chosen. A new installation has no selected work folder; returning users keep their own settings and presets.
+The Default preset enables renaming, **Convert Image** (`HEIC`, **Convert only JPEG** on, quality 85), time-zone review, time-zone metadata updates, and **Sort into Subfolders by Format**. It uses the template below and 4/4 workers. **Preserve Originals** is off. Metadata updates apply when a different time zone is chosen. A new installation has no selected work folder; returning users keep their own settings and presets.
 
 ### Filename templates
 
@@ -84,12 +85,12 @@ Worker counts limit concurrent files; they do not reserve or pin CPU cores. Incr
 Personal modification and local builds are permitted under [LICENSE](LICENSE).
 Sharing or distributing your build requires separate written permission.
 
-Open **Media Organizer.xcodeproj**, select the shared **Photomuri** scheme and run on your Mac. The folder retains its historical project filename; the app is Photomuri.
+Open **Photomuri.xcodeproj**, select the shared **Photomuri** scheme and run on your Mac.
 
 For an unsigned local development build:
 
 ```sh
-xcodebuild -project "Media Organizer.xcodeproj" -scheme Photomuri \
+xcodebuild -project "Photomuri.xcodeproj" -scheme Photomuri \
   -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath /tmp/PhotomuriBuild CODE_SIGNING_ALLOWED=NO build
 ```
@@ -100,13 +101,13 @@ This is a development build, not a signed/notarized distribution package. Bundle
 
 ## Source layout
 
-- `App/`: SwiftUI screens, Finder service and Stage 2 execution.
-- `Core/`: analysis, filename parsing/validation, presets and time-zone policy/catalog.
-- `Models/`: media, plan, progress and worker-limit models.
+- `App/`: SwiftUI screens (`ContentView`, `WorkLogView`, `TimeZoneReviewView`, `HeaderBackgroundView`, `PresetViews`, `PhotomuriApp`), Finder service, and Stage 2 execution.
+- `Core/`: analysis, filename parsing/validation, presets, and time-zone policy/catalog.
+- `Models/`: media kinds, DST-safe wall-clock timestamps, path normalization, ExifTool locator, plan, progress, and worker-limit models.
 - `HEICConverter.swift`: bounded HEIC/AVIF conversion and AVIF orientation handling.
-- `Resources/`: ExifTool, city search data and attribution.
+- `Resources/`: ExifTool, city search data, and attribution.
 - `Assets.xcassets/`: app icons and artwork.
-- `Tests/`: manual regression and diagnostic programs.
+- `Tests/`: manual regression, multi-format/sorting, stability, and performance diagnostic programs.
 
 ## Credits and licensing
 

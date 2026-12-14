@@ -5,10 +5,11 @@ import AppKit
 struct PhotomuriApp: App {
     @NSApplicationDelegateAdaptor(PhotomuriApplicationDelegate.self)
     private var applicationDelegate
+    @StateObject private var presetStore = PresetStore()
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(presetStore: presetStore)
         }
         .windowResizability(.contentSize)
         .handlesExternalEvents(matching: ["*"])
@@ -180,14 +181,14 @@ private struct PhotomuriManualView: View {
         switch topic {
         case .gettingStarted:
             paragraph("Before your first run", "Try a small test folder first. Turn on Preserve Originals to work on copies while keeping the source media unchanged.")
-            paragraph("1. Choose a Location", "Click Choose… or drop one folder onto the app. Photomuri processes supported media directly inside that folder, not media in its subfolders. Hidden files and unsupported file types are ignored.")
-            paragraph("2. Set your options", "Choose a Preset or adjust Rename Files, HEIC/AVIF creation, time zone review and safety options. File-format sorting runs even when Rename Files is off.")
+            paragraph("1. Choose a Location", "Click Choose… or drop one folder onto the app. Photomuri processes supported photos (JPG, HEIC/HEIF/HIF, AVIF, PNG, TIFF, WebP, GIF, JXL, BMP), RAW files, and videos directly inside that folder, not media in its subfolders. Hidden files and unsupported file types are ignored and reported in the summary.")
+            paragraph("2. Set your options", "Choose a Preset or adjust Rename Files, Convert Image (with optional Convert only JPEG), time zone review, Preserve Originals, and Sort into Subfolders by Format.")
             paragraph("3. Click Start", "With Preserve Originals on, processing starts without an original-file confirmation. With it off, confirm that original files will be modified.")
-            paragraph("4. Review and finish", "When enabled, review capture time zones and choose Continue. The Location field shows progress; the completion window displays the outcome and warnings.")
-            paragraph("Output folders", "Photomuri creates JPG, RAW and VIDEO folders within the Location. Generated image copies go into HEIC or AVIF. Original file extensions are retained when renaming.")
+            paragraph("4. Review and finish", "When enabled, review capture time zones and choose Continue. The Location field shows progress; the completion window displays the outcome, unsupported file counts, and warnings.")
+            paragraph("Output folders", "With Sort into Subfolders by Format on, Photomuri creates format subfolders (such as JPG, HEIC, PNG, TIFF, RAW, VIDEO) within the Location. With it off, files are renamed/updated directly in the Location. Generated HEIC or AVIF copies are always saved in a HEIC or AVIF subfolder inside the Location. Original file extensions are retained when renaming.")
             callout("Already sorted subfolders are not scanned on later runs. If you preserved originals, running the same folder again can encounter output-name conflicts; existing results are never silently overwritten.")
         case .rename:
-            paragraph("Template and preview", "Enable Rename Files and enter a template. Preview shows an example filename, not an actual selected photo. The (i) button next to Rename Files opens the token guide. Turning the option off keeps filenames unchanged while still sorting the files.")
+            paragraph("Template and preview", "Enable Rename Files and enter a template. Preview shows an example filename, not an actual selected photo. The (i) button next to Rename Files opens the token guide. Turning the option off keeps filenames unchanged while still applying sorting or metadata updates if enabled.")
             codeExample("Default template", "YYMMDD_hhmmss [original]", result: "260910_102245 DSC_1234.JPG")
             VStack(alignment: .leading, spacing: 8) {
                 Text("Available tokens").font(.headline)
@@ -203,37 +204,39 @@ private struct PhotomuriManualView: View {
                 token("\"text\"", "Literal text; double quotes are not included")
             }
             codeExample("Custom text and sequence", "YYMMDD_hhmmss [original]_[s5]_\"abc\"", result: "260910_102245 DSC_1234_00001_abc.JPG")
-            paragraph("Spaces, quotes and shot numbering", "Spaces and underscores stay where you enter them. Token-like text inside double quotes is literal text. Sequence numbers advance per shot, not per file: JPG/RAW files with the same original stem share one sequence number. Shot ordering follows capture time, with the original name used to break ties.")
-            paragraph("Automatic rename skip", "A filename beginning with a valid YYMMDD or YYYYMMDD date keeps its existing name. Time zone changes do not force such files to be renamed. Sorting and requested metadata updates can still run.")
+            paragraph("Spaces, quotes and shot numbering", "Spaces and underscores stay where you enter them. Filenames cannot contain '/', ':', line breaks, or start with '.'. Token-like text inside double quotes is literal text. Sequence numbers advance per shot, not per file: image/RAW files with the same original stem share one sequence number. Shot ordering follows capture time, with the original name used to break ties.")
+            paragraph("Automatic rename skip", "A filename beginning with a valid YYMMDD or YYYYMMDD date (followed by a separator or a valid 6-digit time) keeps its existing name. Numeric IDs or Unix timestamps are not skipped. Time zone changes do not force already-dated files to be renamed, while sorting and requested metadata updates can still run.")
             callout("Photomuri calculates destination filenames before changing media and checks for conflicts. A repeating sequence can produce duplicates; [original] or a wider sequence can help avoid them.")
         case .conversion:
-            paragraph("What is converted?", "Enable Convert JPGs, choose a Format and enter a Quality from 1 to 100. One image copy is created per shot that contains a JPG/JPEG. RAW-only shots and videos are skipped; they are not rendered or transcoded.")
+            paragraph("What is converted?", "Enable Convert Image, choose a Format (HEIC or AVIF), and enter a Quality from 1 to 100. With Convert only JPEG on (default), only shots containing a JPG/JPEG are converted. Turn Convert only JPEG off to convert any supported still image format (such as PNG, TIFF, WebP, GIF, BMP, JXL, or HEIC→AVIF). Shots that already contain the target format, RAW-only shots, and videos are skipped.")
+            paragraph("Output location", "Converted images are always saved inside a HEIC or AVIF subfolder in the working Location, even when Sort into Subfolders by Format is turned off.")
             paragraph("Quality 85", "85 is the default encoder quality setting, not 85% of the original file size or a measured percentage of visual fidelity. HEIC and AVIF use different codecs, so equal quality numbers do not guarantee equal appearance or output sizes.")
             compressionGuide
-            paragraph("Choosing quality", "Lower quality usually reduces file size and can introduce more visible artifacts. Higher quality generally uses more space. Conversion at 85 is lossy. Quality 100 does not recover detail lost in the original JPG and is not a byte-for-byte archive of it. Inspect fine detail, text, shadows and gradients at full size before choosing your preferred setting.")
+            paragraph("Choosing quality", "Lower quality usually reduces file size and can introduce more visible artifacts. Higher quality generally uses more space. Conversion at 85 is lossy. Quality 100 does not recover detail lost in the original image and is not a byte-for-byte archive of it. Inspect fine detail, text, shadows and gradients at full size before choosing your preferred setting.")
             paragraph("Resolution and orientation", "Photomuri does not resize the photo during conversion. It preserves pixel dimensions and carries orientation through the output; AVIF rotation is also recorded in its container. Display behavior can vary between viewers.")
-            callout("Smaller output files do not automatically free disk space. Photomuri keeps the processed JPG as well as its HEIC/AVIF copy; preserved originals also take space.")
+            callout("Smaller output files do not automatically free disk space. Photomuri keeps your source images as well as their HEIC/AVIF copies; preserved originals also take space.")
         case .timeZones:
             paragraph("Review before changes", "Enable Review & Change Time Zone to see time zones detected in the files before processing. Use Recorded Time Zone keeps the capture time and time zone recorded by the camera. Photomuri cannot determine whether a camera's time zone setting was correct in real life.")
             paragraph("Change Time Zone", "Select Change Time Zone, then search a city, country or country code in English or Korean. Results are grouped by UTC offset. Use the arrow at the end of a row to choose a specific city: cities with the same offset can have different daylight saving rules.")
             paragraph("Apply DST", "Enabled by default, Apply DST uses the selected city's daylight saving rules on each file's capture date. Turn it off to use that city's standard time. A city name with * means DST applies on the preview capture date, not necessarily on every date in the batch.")
-            paragraph("Update Metadata to Match Time Zone", "This option is available only when time zone review is enabled, and writes changes only when you choose a different time zone. With it off, selected time zone handling affects calculated filenames without writing matching metadata. With it on, supported photo, RAW and video metadata are updated; formats without embedded-write support use XMP sidecars.")
+            paragraph("Update Metadata to Match Time Zone", "This option is available only when time zone review is enabled, and writes changes only when you choose a different time zone. With it off, selected time zone handling affects calculated filenames without writing matching metadata. With it on, supported photo (including JPG, HEIC/HEIF/HIF, AVIF, PNG, TIFF, WebP, GIF, JXL), RAW and video metadata are updated; formats without embedded-write support (such as BMP, MKV, AVI, SRF) use XMP sidecars.")
             paragraph("Missing or previously edited metadata", "Files without reliable time zone information need extra care. Some fall back to file dates. If another app changed only file creation dates or names while leaving capture metadata untouched, values can disagree. Test copies and inspect the detailed log instead of assuming a conversion will repair conflicting metadata.")
             callout("Region rules and bilingual search work offline using macOS time zone data and the bundled city list. Each file uses its own capture date. A selected region is applied to the whole batch; split trips into separate folders if they require different regions.")
         case .presets:
             paragraph("Select and save", "Choose a Preset to apply saved options. Click Save… to name the current settings. Update Current Preset overwrites the selected custom preset; Save as New Preset creates another. Location is not included in presets.")
-            paragraph("Default", "Default cannot be overwritten, renamed or deleted. Its starting options are: Rename Files on, template YYMMDD_hhmmss [original], HEIC creation on at quality 85, time zone review on, metadata updates on, Apply DST on and Preserve Originals off. The initial region follows the Mac's time zone.")
+            paragraph("Default", "Default cannot be overwritten, renamed or deleted. Its starting options are: Rename Files on, template YYMMDD_hhmmss [original], Convert Image on (HEIC, Convert only JPEG on, quality 85), time zone review on, metadata updates on, Apply DST on, Preserve Originals off, and Sort into Subfolders by Format on. The initial region follows the Mac's time zone.")
             paragraph("Manage…", "Use Manage… to select a saved preset, rename it or delete it. Rename and Delete are disabled for Default.")
             paragraph("After restarting", "The app restores your last-used settings and Location, rather than automatically resetting to Default. The Preset field is blank when those settings do not match a saved preset. Selecting a preset does not replace the Location.")
         case .safety:
-            paragraph("Preserve Originals", "On: source media stay in the original Location with their existing names and metadata. Photomuri copies them into format folders and processes those copies. Off: source media are moved into format folders and may be renamed or have metadata changed. The original-file confirmation appears only when this option is off.")
+            paragraph("Preserve Originals", "On: source media stay in the original Location with their existing names and metadata. Photomuri processes copies into format subfolders (when Sort into Subfolders by Format is on) or with renamed filenames in the Location. Off: source media are moved/renamed directly and may have metadata changed. The original-file confirmation appears only when Preserve Originals is off.")
+            paragraph("Sort into Subfolders by Format", "On (default): files are placed into format subfolders (JPG, HEIC, PNG, TIFF, RAW, VIDEO, etc.), even when only Rename Files is enabled. Off: files are renamed or updated directly inside the Location without format subfolders. Converted HEIC/AVIF outputs are still placed in a HEIC or AVIF subfolder inside the Location.")
         case .results:
-            paragraph("Progress", "The three processing stages are 1/3 Analyzing Files, 2/3 Renaming & Sorting Files and 3/3 Converting to HEIC/AVIF. Each stage shows completed items / total items, and the blue fill follows that ratio. Analysis updates while metadata are being read. Conversion counts JPG-containing shots and is skipped when creation is off.")
-            paragraph("Read the completion window", "File Analysis shows the total files and RAW/JPG pairs, RAW-only shots, JPG-only shots and videos. File Processing reports renamed and skipped filenames. Conversion reports converted and skipped shots. A skipped rename can still mean the file was sorted or its metadata was updated.")
-            paragraph("Environment & Safety Checks", "This separate section lists the bundled ExifTool version and preflight disk-space/write-access checks. Review warnings and errors before assuming every file was successfully processed.")
-            paragraph("Open Output Folder", "Opens the working Location in Finder, where its JPG, RAW, VIDEO, HEIC or AVIF subfolders contain the results.")
+            paragraph("Progress", "The three processing stages are 1/3 Analyzing Files, 2/3 Renaming & Sorting Files and 3/3 Converting to HEIC/AVIF. Each stage shows completed items / total items, and the blue fill follows that ratio. When Review & Change Time Zone is off and no videos require photo anchors, still images use fast parallel Apple ImageIO analysis. Conversion counts eligible shots and is skipped when Convert Image is off.")
+            paragraph("Read the completion window", "File Analysis shows the total supported files broken down by format and pairs, plus a count of ignored unsupported files when present. File Processing reports renamed and skipped filenames. Conversion reports converted and skipped shots.")
+            paragraph("Environment & Safety Checks", "This separate section lists the bundled ExifTool version (when invoked) and preflight disk-space/write-access checks. Review warnings and errors before assuming every file was successfully processed.")
+            paragraph("Open Output Folder", "Opens the working Location in Finder.")
             paragraph("Save Detailed Log…", "Saves a text report with settings, timestamps, analysis, source and destination paths, metadata details, conflicts and warnings. Review it before sharing: it can contain personal folder paths, filenames and capture metadata.")
-            paragraph("Cancellation is not a full undo", "Click Cancel Task while working. Before file changes, cancellation stops processing. During file processing, Photomuri attempts to roll back that stage. During conversion, it removes outputs created in that conversion stage but keeps completed renaming and sorting results. Check the completion report for rollback errors.")
+            paragraph("Cancellation is not a full undo", "Click Cancel Task while working. During analysis, running metadata readers are stopped promptly before any files change. During file processing, Photomuri attempts to roll back that stage. During conversion, it removes outputs created in that conversion stage but keeps completed renaming and sorting results. Check the completion report for rollback errors.")
         case .finder:
             paragraph("Send a folder from Finder", "Right-click one folder in Finder and choose Services → Organize with Photomuri. The service brings the folder into Photomuri as its Location. It does not start processing; review options and click Start yourself.")
             paragraph("If the service is not listed", "Launch Photomuri once, then check macOS System Settings → Keyboard → Keyboard Shortcuts → Services. The exact settings layout can vary with macOS. Enable Organize with Photomuri if needed. Finder may need a moment or a restart to refresh its service list.")
@@ -243,11 +246,11 @@ private struct PhotomuriManualView: View {
                  destination: URL(string: "https://support.apple.com/guide/mac-help/mchlp1012/mac")!)
                 .font(.caption)
         case .troubleshooting:
-            paragraph("Supported input files", "Photomuri scans JPG/JPEG, common RAW extensions including NEF, ARW, CR2, CR3, DNG, RAF and RW2, and video containers including MOV, MP4, M4V, AVI, MKV, MTS, M2TS and WEBM. Recognizing a file extension does not guarantee metadata support. PNG, TIFF and existing HEIC/AVIF files are not currently processed as input media.")
-            paragraph("Filename conflicts", "Photomuri will not silently overwrite an existing destination. Check the report, change the template or use a fresh working folder with a few test copies. Date-prefixed filenames keep their names, and wrapping sequence counters may create duplicates.")
+            paragraph("Supported input files", "Photomuri scans still images (JPG/JPEG/JPE, HEIC/HEIF/HIF, AVIF, PNG, TIF/TIFF, WebP, GIF, JXL, BMP), common RAW extensions (including NEF, ARW, CR2, CR3, DNG, RAF, RW2 and more), and video containers (MOV, MP4, M4V, AVI, MKV, MTS, M2TS, WEBM). Recognizing a file extension does not guarantee every camera tag is writable; unsupported files are ignored and reported in the summary.")
+            paragraph("Filename conflicts", "Photomuri will not silently overwrite an existing destination. Check the report, change the template or use a fresh working folder with a few test copies. When Preserve Originals is on and Sort into Subfolders by Format is off, metadata updates on files whose filename does not change are blocked to protect the original file.")
             paragraph("Folder access or disk space", "Select the folder again using Choose… to refresh access. Confirm that it is writable and that sufficient space exists for copies and conversion outputs. Cloud files must be available locally; online-only placeholders may fail to read.")
             paragraph("RAW metadata warnings", "Metadata support comes from the bundled ExifTool, not Apple's ability to develop that RAW image. A new camera may need a newer ExifTool in a future app update. Check About Photomuri → About ExifTool for the bundled version and official website. Do not assume a file-date fallback is the true capture time.")
-            paragraph("Conversion unavailable or rotated display", "Check that the shot contains a readable JPG and that the selected encoder is available on your Mac. Try HEIC if AVIF cannot be encoded, and verify orientation in another viewer. RAW-only files and videos do not produce HEIC/AVIF copies.")
+            paragraph("Conversion unavailable or rotated display", "Check that the shot contains an eligible still image (and turn off Convert only JPEG if converting non-JPEG formats like PNG, TIFF, WebP or HEIC→AVIF) and that the selected encoder is available on your Mac. Try HEIC if AVIF cannot be encoded, and verify orientation in another viewer. Shots already in the target format, RAW-only files and videos are skipped.")
             paragraph("Unexpected capture time", "Compare recorded offsets and the detailed log. File creation time, embedded capture time and an already-renamed filename can disagree after previous edits. Choose the intended region on test copies first; do not assume every mixed-region file needs the same correction.")
         }
     }
@@ -348,9 +351,9 @@ private struct PhotomuriInformationView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 feature("Rename & Sort", systemImage: "folder",
-                        detail: "Rename files using capture times and custom templates, and sort them into folders by file format.")
-                feature("HEIC & AVIF Copies", systemImage: "photo",
-                        detail: "Create high-efficiency image copies from JPG files with adjustable quality.")
+                        detail: "Rename photos, RAW files and videos using capture times and custom templates, and optionally sort them into folders by format.")
+                feature("Convert Image (HEIC & AVIF)", systemImage: "photo",
+                        detail: "Create high-efficiency HEIC or AVIF copies from JPEG or all supported still image formats with adjustable quality.")
                 feature("Capture Time Zones", systemImage: "globe",
                         detail: "Review recorded time zones, choose a different region, and optionally update metadata to match.")
                 feature("Preserve Originals", systemImage: "externaldrive.badge.checkmark",
@@ -498,31 +501,25 @@ private struct ExifToolInformationView: View {
         .padding(24)
         }
         .frame(width: 620, height: 560)
-        .onAppear {
-            version = bundledExifToolVersion() ?? "Unavailable"
+        .task {
+            let loaded = await Task.detached(priority: .utility) {
+                Self.bundledExifToolVersion()
+            }.value
+            version = loaded ?? "Unavailable"
         }
     }
 
-    private func bundledExifToolVersion() -> String? {
-        guard let executableURL = Bundle.main.url(
-            forResource: "exiftool",
-            withExtension: nil,
-            subdirectory: "ExifTool"
-        ) else {
-            return nil
-        }
-        let libraryURL = executableURL.deletingLastPathComponent()
-            .appendingPathComponent("lib", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: libraryURL.path) else {
+    private nonisolated static func bundledExifToolVersion() -> String? {
+        guard let exifTool = ExifToolBundleLocator.locate(in: .main) else {
             return nil
         }
 
         let process = Process()
         let outputPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = [executableURL.path, "-ver"]
+        process.arguments = [exifTool.executableURL.path, "-ver"]
         process.environment = ProcessInfo.processInfo.environment.merging(
-            ["PERL5LIB": libraryURL.path]
+            ["PERL5LIB": exifTool.libraryURL.path]
         ) { _, bundledValue in bundledValue }
         process.standardOutput = outputPipe
         process.standardError = FileHandle.nullDevice

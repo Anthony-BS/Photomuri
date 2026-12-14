@@ -14,6 +14,9 @@
 		BFA202610020000000000007 /* FolderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610020000000000008 /* FolderService.swift */; };
 		BFA202610020000000000003 /* PresetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610020000000000004 /* PresetStore.swift */; };
 		BFA202610020000000000005 /* PresetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610020000000000006 /* PresetViews.swift */; };
+		BFA202610200000000000001 /* WorkLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610200000000000002 /* WorkLogView.swift */; };
+		BFA202610200000000000003 /* TimeZoneReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610200000000000004 /* TimeZoneReviewView.swift */; };
+		BFA202610200000000000005 /* HeaderBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610200000000000006 /* HeaderBackgroundView.swift */; };
 		92B21071306B5BCF00514039 /* PhotomuriApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92B21070306B5BCF00514039 /* PhotomuriApp.swift */; };
 		92B21073306B5BCF00514039 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92B21072306B5BCF00514039 /* ContentView.swift */; };
 		92B21075306B5BD000514039 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 92B21074306B5BD000514039 /* Assets.xcassets */; };
@@ -34,6 +37,9 @@
 		BFA202610020000000000008 /* FolderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderService.swift; sourceTree = "<group>"; };
 		BFA202610020000000000004 /* PresetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetStore.swift; sourceTree = "<group>"; };
 		BFA202610020000000000006 /* PresetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetViews.swift; sourceTree = "<group>"; };
+		BFA202610200000000000002 /* WorkLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkLogView.swift; sourceTree = "<group>"; };
+		BFA202610200000000000004 /* TimeZoneReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeZoneReviewView.swift; sourceTree = "<group>"; };
+		BFA202610200000000000006 /* HeaderBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeaderBackgroundView.swift; sourceTree = "<group>"; };
 		92B21070306B5BCF00514039 /* PhotomuriApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotomuriApp.swift; sourceTree = "<group>"; };
 		92B21072306B5BCF00514039 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		92B21074306B5BD000514039 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -61,7 +67,6 @@
 			children = (
 				92B2107D306B5CE600514039 /* App */,
 				92B2107E306B5CED00514039 /* Core */,
-				92B2107F306B5CF300514039 /* Metadata */,
 				92B21080306B5CF900514039 /* HEIC */,
 				92B21081306B5CFD00514039 /* Models */,
 				92B21082306B5D0300514039 /* Resources */,
@@ -77,6 +82,9 @@
 				BFA202610020000000000008 /* FolderService.swift */,
 				92B21072306B5BCF00514039 /* ContentView.swift */,
 				BFA202610020000000000006 /* PresetViews.swift */,
+				BFA202610200000000000002 /* WorkLogView.swift */,
+				BFA202610200000000000004 /* TimeZoneReviewView.swift */,
+				BFA202610200000000000006 /* HeaderBackgroundView.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -95,19 +103,12 @@
 			path = Core;
 			sourceTree = "<group>";
 		};
-		92B2107F306B5CF300514039 /* Metadata */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = Metadata;
-			sourceTree = "<group>";
-		};
 		92B21080306B5CF900514039 /* HEIC */ = {
 			isa = PBXGroup;
 			children = (
 				92B2108F306B717E00514039 /* HEICConverter.swift */,
 			);
-			path = HEIC;
+			name = HEIC;
 			sourceTree = "<group>";
 		};
 		92B21081306B5CFD00514039 /* Models */ = {
@@ -207,6 +208,9 @@
 				BFA202610120000000000003 /* TimeZoneCatalog.swift in Sources */,
 				BFA202610020000000000003 /* PresetStore.swift in Sources */,
 				BFA202610020000000000005 /* PresetViews.swift in Sources */,
+				BFA202610200000000000001 /* WorkLogView.swift in Sources */,
+				BFA202610200000000000003 /* TimeZoneReviewView.swift in Sources */,
+				BFA202610200000000000005 /* HeaderBackgroundView.swift in Sources */,
 				92B21089306B670D00514039 /* MediaModels.swift in Sources */,
 				92B21090306B717E00514039 /* HEICConverter.swift in Sources */,
 			);

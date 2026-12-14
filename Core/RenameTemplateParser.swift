@@ -30,17 +30,34 @@ struct RenameTemplateParser {
         return segments
     }
     static func render(template: String, date: Date, originalStem: String,
-                       sequenceIndex: Int, fileExtension: String) -> String {
-        let calendar = Calendar.current
-        let year = calendar.component(.year, from: date)
+                       sequenceIndex: Int, fileExtension: String,
+                       calendar: Calendar = .current) -> String {
+        render(
+            template: template,
+            year: calendar.component(.year, from: date),
+            month: calendar.component(.month, from: date),
+            day: calendar.component(.day, from: date),
+            hour: calendar.component(.hour, from: date),
+            minute: calendar.component(.minute, from: date),
+            second: calendar.component(.second, from: date),
+            originalStem: originalStem,
+            sequenceIndex: sequenceIndex,
+            fileExtension: fileExtension
+        )
+    }
+
+    static func render(template: String, year: Int, month: Int, day: Int,
+                       hour: Int, minute: Int, second: Int,
+                       originalStem: String, sequenceIndex: Int,
+                       fileExtension: String) -> String {
         var replacements = [
             "YYYY": String(format: "%04d", year),
             "YY": String(format: "%02d", year % 100),
-            "MM": String(format: "%02d", calendar.component(.month, from: date)),
-            "DD": String(format: "%02d", calendar.component(.day, from: date)),
-            "hh": String(format: "%02d", calendar.component(.hour, from: date)),
-            "mm": String(format: "%02d", calendar.component(.minute, from: date)),
-            "ss": String(format: "%02d", calendar.component(.second, from: date)),
+            "MM": String(format: "%02d", month),
+            "DD": String(format: "%02d", day),
+            "hh": String(format: "%02d", hour),
+            "mm": String(format: "%02d", minute),
+            "ss": String(format: "%02d", second),
             "[original]": originalStem
         ]
         for width in 1...5 {
