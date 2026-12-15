@@ -52,6 +52,7 @@ struct ContentView: View {
     @State private var stageOneResult: StageOneResult?
     @State private var stageTwoResult: StageTwoResult?
     @State private var stageThreeResult: StageThreeResult?
+    @State private var activeRestoreSession: WorkRestoreSession?
     @State private var workError: String?
     @State private var safetyCheckMessage: String?
     @State private var workWasCancelled = false
@@ -276,6 +277,7 @@ struct ContentView: View {
         }
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .onDisappear {
+            discardRestoreSession()
             releaseSecurityScopedFolderAccess()
         }
         .alert("Original files will be modified. Continue?", isPresented: $showStartConfirmation) {
@@ -313,7 +315,9 @@ struct ContentView: View {
                 )
             }
         }
-        .sheet(isPresented: $showWorkLog) {
+        .sheet(isPresented: $showWorkLog, onDismiss: {
+            discardRestoreSession()
+        }) {
             WorkLogView(
                 analysis: stageOneResult,
                 stageTwo: stageTwoResult,
@@ -334,9 +338,14 @@ struct ContentView: View {
                 metadataEnabled: reviewTimeZone && updateCaptureMetadata,
                 quality: heicQuality,
                 renameTasks: workRenameConcurrency,
-                conversionTasks: workConversionConcurrency
+                conversionTasks: workConversionConcurrency,
+                restoreSession: activeRestoreSession,
+                onRestored: {
+                    activeRestoreSession = nil
+                }
             ) {
                 showWorkLog = false
+                discardRestoreSession()
             }
         }
         .sheet(isPresented: $showSavePreset) {
@@ -849,6 +858,7 @@ struct ContentView: View {
         let activeCPUs = ProcessInfo.processInfo.activeProcessorCount
         workRenameConcurrency = WorkerConcurrency.limit(renameCount, activeProcessorCount: activeCPUs)
         workConversionConcurrency = WorkerConcurrency.limit(convertCount, activeProcessorCount: activeCPUs)
+        discardRestoreSession()
         workFinishedAt = nil
         stageOneResult = nil
         stageTwoResult = nil
@@ -1055,6 +1065,7 @@ struct ContentView: View {
                     stageOneResult: analysis,
                     preserveOriginals: keepOriginals,
                     updateCaptureMetadata: shouldUpdateMetadata,
+                    retainRestoreBackup: true,
                     cancellationToken: token
                 ) { completed, total in
                     progressThrottle.deliver(completed: completed, total: total) { c, t in
@@ -1066,6 +1077,11 @@ struct ContentView: View {
 
                 DispatchQueue.main.async {
                     stageTwoResult = renameResult
+                    if let undoRecord = renameResult.undoRecord, undoRecord.hasChanges {
+                        let session = WorkRestoreSession(stageTwo: undoRecord)
+                        session.registerBackup()
+                        activeRestoreSession = session
+                    }
                     isRenaming = false
 
                     if token.isCancelled {
@@ -1126,6 +1142,11 @@ struct ContentView: View {
 
                 DispatchQueue.main.async {
                     stageThreeResult = conversionResult
+                    if let stageThreeUndo = conversionResult.undoRecord, stageThreeUndo.hasChanges {
+                        var session = activeRestoreSession ?? WorkRestoreSession()
+                        session.stageThree = stageThreeUndo
+                        activeRestoreSession = session
+                    }
                     isConvertingHEIC = false
                     finishWorkflow()
                     showWorkLog = true
@@ -1142,6 +1163,11 @@ struct ContentView: View {
         guard isWorking, !isCancellationRequested else { return }
         isCancellationRequested = true
         cancellationToken?.cancel()
+    }
+
+    private func discardRestoreSession() {
+        activeRestoreSession?.discard()
+        activeRestoreSession = nil
     }
 
     private func finishWorkflow() {
@@ -1238,6 +1264,7 @@ struct ContentView: View {
     }
 
     private func setWorkFolder(_ folderURL: URL) {
+        discardRestoreSession()
         rememberSelectedFolder(folderURL)
         stageOneResult = nil
         stageTwoResult = nil

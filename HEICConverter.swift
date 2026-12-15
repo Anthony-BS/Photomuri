@@ -7,10 +7,17 @@ struct StageThreeResult {
     let convertedCount: Int
     let skippedCount: Int
     let peakConcurrentTasks: Int
-    init(convertedCount: Int, skippedCount: Int, peakConcurrentTasks: Int = 0) {
+    let undoRecord: StageThreeUndoRecord?
+    init(
+        convertedCount: Int,
+        skippedCount: Int,
+        peakConcurrentTasks: Int = 0,
+        undoRecord: StageThreeUndoRecord? = nil
+    ) {
         self.convertedCount = convertedCount
         self.skippedCount = skippedCount
         self.peakConcurrentTasks = peakConcurrentTasks
+        self.undoRecord = undoRecord
     }
 }
 
@@ -164,12 +171,16 @@ struct HEICConverter {
         let outputDirectories = Set(conversionItems.map {
             $0.outputURL.deletingLastPathComponent()
         })
+        var newlyCreatedOutputDirs: [URL] = []
         do {
-            for directory in outputDirectories {
-                try fileManager.createDirectory(
-                    at: directory,
-                    withIntermediateDirectories: true
-                )
+            for directory in outputDirectories.sorted(by: { $0.path.count < $1.path.count }) {
+                if !fileManager.fileExists(atPath: directory.path) {
+                    try fileManager.createDirectory(
+                        at: directory,
+                        withIntermediateDirectories: true
+                    )
+                    newlyCreatedOutputDirs.append(directory)
+                }
             }
         } catch {
             throw HEICConverterError.cannotWriteOutput(format.folderName)
@@ -270,7 +281,11 @@ struct HEICConverter {
         return StageThreeResult(
             convertedCount: conversionItems.count,
             skippedCount: stageOneResult.shots.count - conversionItems.count,
-            peakConcurrentTasks: state.peak
+            peakConcurrentTasks: state.peak,
+            undoRecord: StageThreeUndoRecord(
+                createdFiles: state.publishedFiles,
+                createdDirectories: newlyCreatedOutputDirs
+            )
         )
     }
 
@@ -437,6 +452,7 @@ struct HEICConverter {
         private let progress: ProgressHandler?
         private var next = 0, active = 0, highest = 0, completed = 0, published = 0
         private var urls: [URL] = []
+        private var publishedURLs: [URL] = []
         private var failure: Error?
         let stop = WorkCancellationToken()
         init(total: Int, progress: ProgressHandler?) { self.total = total; self.progress = progress }
@@ -450,7 +466,11 @@ struct HEICConverter {
         }
         func record(_ url: URL, published: Bool = false) {
             lock.lock(); defer { lock.unlock() }
-            urls.append(url); if published { self.published += 1 }
+            urls.append(url)
+            if published {
+                self.published += 1
+                publishedURLs.append(url)
+            }
         }
         func finish() {
             lock.lock(); defer { lock.unlock() }
@@ -465,6 +485,7 @@ struct HEICConverter {
         }
         var error: Error? { lock.lock(); defer { lock.unlock() }; return failure }
         var artifacts: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
+        var publishedFiles: [URL] { lock.lock(); defer { lock.unlock() }; return publishedURLs }
         var publishedCount: Int { lock.lock(); defer { lock.unlock() }; return published }
         var peak: Int { lock.lock(); defer { lock.unlock() }; return highest }
     }

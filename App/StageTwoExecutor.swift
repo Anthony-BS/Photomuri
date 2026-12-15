@@ -7,6 +7,23 @@ struct StageTwoResult {
     let copiedCount: Int
     let metadataUpdatedCount: Int
     let skippedCount: Int
+    let undoRecord: StageTwoUndoRecord?
+
+    init(
+        classifiedCount: Int,
+        renamedCount: Int,
+        copiedCount: Int,
+        metadataUpdatedCount: Int,
+        skippedCount: Int,
+        undoRecord: StageTwoUndoRecord? = nil
+    ) {
+        self.classifiedCount = classifiedCount
+        self.renamedCount = renamedCount
+        self.copiedCount = copiedCount
+        self.metadataUpdatedCount = metadataUpdatedCount
+        self.skippedCount = skippedCount
+        self.undoRecord = undoRecord
+    }
 }
 
 struct WorkSafetyPreflightResult {
@@ -205,6 +222,7 @@ struct StageTwoExecutor {
         stageOneResult: StageOneResult,
         preserveOriginals: Bool,
         updateCaptureMetadata: Bool,
+        retainRestoreBackup: Bool = false,
         cancellationToken: WorkCancellationToken? = nil,
         progress: ProgressHandler? = nil
     ) throws -> StageTwoResult {
@@ -252,8 +270,9 @@ struct StageTwoExecutor {
 
         try preflight(items, preserveOriginals: preserveOriginals)
         try cancellationToken?.check()
+        let createdDirectories: [URL]
         do {
-            try createDestinationDirectories(for: items)
+            createdDirectories = try createDestinationDirectories(for: items)
         } catch {
             throw StageTwoExecutorError.fileOperationFailed(
                 "Cannot create the format folder: \(error.localizedDescription)"
@@ -271,6 +290,7 @@ struct StageTwoExecutor {
                 targetTimeZone: targetTimeZone,
                 renamedCount: renamedCount,
                 skippedCount: skippedRenameCount,
+                createdDirectories: createdDirectories,
                 cancellationToken: cancellationToken,
                 progress: progress
             )
@@ -280,6 +300,9 @@ struct StageTwoExecutor {
             targetTimeZone: targetTimeZone,
             renamedCount: renamedCount,
             skippedCount: skippedRenameCount,
+            createdDirectories: createdDirectories,
+            workFolderURL: stageOneResult.workFolderURL,
+            retainRestoreBackup: retainRestoreBackup,
             cancellationToken: cancellationToken,
             progress: progress
         )
@@ -290,6 +313,7 @@ struct StageTwoExecutor {
         targetTimeZone: CaptureTimeZonePolicy?,
         renamedCount: Int,
         skippedCount: Int,
+        createdDirectories: [URL],
         cancellationToken: WorkCancellationToken?,
         progress: ProgressHandler?
     ) throws -> StageTwoResult {
@@ -325,12 +349,20 @@ struct StageTwoExecutor {
             throw normalized(error)
         }
 
+        let undoRecord = StageTwoUndoRecord(
+            createdFiles: state.publishedFiles,
+            movedPairs: [],
+            restoredFromBackup: [],
+            createdDirectories: createdDirectories,
+            backupDirectory: nil
+        )
         return StageTwoResult(
             classifiedCount: items.count,
             renamedCount: renamedCount,
             copiedCount: items.count,
             metadataUpdatedCount: state.metadataCount,
-            skippedCount: skippedCount
+            skippedCount: skippedCount,
+            undoRecord: undoRecord
         )
     }
 
@@ -339,6 +371,9 @@ struct StageTwoExecutor {
         targetTimeZone: CaptureTimeZonePolicy?,
         renamedCount: Int,
         skippedCount: Int,
+        createdDirectories: [URL],
+        workFolderURL: URL?,
+        retainRestoreBackup: Bool,
         cancellationToken: WorkCancellationToken?,
         progress: ProgressHandler?
     ) throws -> StageTwoResult {
@@ -377,12 +412,22 @@ struct StageTwoExecutor {
                     }
                     throw normalized(error)
                 }
+                let undoRecord = StageTwoUndoRecord(
+                    createdFiles: [],
+                    movedPairs: state.directMoves.map {
+                        StageTwoUndoRecord.MovePair(source: $0.0, destination: $0.1)
+                    },
+                    restoredFromBackup: [],
+                    createdDirectories: createdDirectories,
+                    backupDirectory: nil
+                )
                 return StageTwoResult(
                     classifiedCount: items.count,
                     renamedCount: renamedCount,
                     copiedCount: 0,
                     metadataUpdatedCount: 0,
-                    skippedCount: skippedCount
+                    skippedCount: skippedCount,
+                    undoRecord: undoRecord
                 )
             }
         }
@@ -453,12 +498,88 @@ struct StageTwoExecutor {
 
         // Commit only after all workers have stopped successfully. Once original
         // cleanup starts, never roll back by deleting the successful outputs.
+        let undoRecord: StageTwoUndoRecord?
         if targetTimeZone != nil {
-            let cleanupErrors = removeCreatedFiles(staged.map(\.temporaryURL))
-            if !cleanupErrors.isEmpty {
-                throw StageTwoExecutorError.fileOperationFailed(
-                    "Processing completed and output files were kept, but some original temporary files could not be removed: " + cleanupErrors.joined(separator: " / "))
+            if retainRestoreBackup {
+                let untouchedMoved = staged.compactMap { stagedItem -> StageTwoUndoRecord.MovePair? in
+                    guard metadataSidecar(for: stagedItem.planItem.destinationURL, item: stagedItem.planItem.mediaItem) != nil else {
+                        return nil
+                    }
+                    return StageTwoUndoRecord.MovePair(
+                        source: stagedItem.planItem.mediaItem.sourceURL,
+                        destination: stagedItem.planItem.destinationURL
+                    )
+                }
+                let modifiedOriginals = staged.filter { fileManager.fileExists(atPath: $0.temporaryURL.path) }
+                if modifiedOriginals.isEmpty {
+                    undoRecord = StageTwoUndoRecord(
+                        createdFiles: state.publishedFiles,
+                        movedPairs: untouchedMoved,
+                        restoredFromBackup: [],
+                        createdDirectories: createdDirectories,
+                        backupDirectory: nil
+                    )
+                } else {
+                    let baseDir = workFolderURL ?? modifiedOriginals[0].planItem.mediaItem.sourceURL.deletingLastPathComponent()
+                    let backupDir = baseDir.appendingPathComponent(".photomuri-undo-\(UUID().uuidString)", isDirectory: true)
+                    var backupPairs: [StageTwoUndoRecord.BackupPair] = []
+                    backupPairs.reserveCapacity(modifiedOriginals.count)
+                    var backupOK = backupDir.withUnsafeFileSystemRepresentation { path in
+                        path.map { Darwin.mkdir($0, S_IRWXU) } ?? -1
+                    } == 0
+                    if backupOK {
+                        for (idx, stagedItem) in modifiedOriginals.enumerated() {
+                            let ext = stagedItem.planItem.mediaItem.fileExtension
+                            let backupURL = backupDir.appendingPathComponent("orig-\(idx).\(ext)")
+                            do {
+                                try fileManager.moveItem(at: stagedItem.temporaryURL, to: backupURL)
+                                backupPairs.append(
+                                    StageTwoUndoRecord.BackupPair(
+                                        original: stagedItem.planItem.mediaItem.sourceURL,
+                                        backup: backupURL
+                                    )
+                                )
+                            } catch {
+                                backupOK = false
+                                break
+                            }
+                        }
+                    }
+                    if backupOK {
+                        undoRecord = StageTwoUndoRecord(
+                            createdFiles: state.publishedFiles,
+                            movedPairs: untouchedMoved,
+                            restoredFromBackup: backupPairs,
+                            createdDirectories: createdDirectories,
+                            backupDirectory: backupDir
+                        )
+                    } else {
+                        try? fileManager.removeItem(at: backupDir)
+                        _ = removeCreatedFiles(staged.map(\.temporaryURL))
+                        undoRecord = nil
+                    }
+                }
+            } else {
+                let cleanupErrors = removeCreatedFiles(staged.map(\.temporaryURL))
+                if !cleanupErrors.isEmpty {
+                    throw StageTwoExecutorError.fileOperationFailed(
+                        "Processing completed and output files were kept, but some original temporary files could not be removed: " + cleanupErrors.joined(separator: " / "))
+                }
+                undoRecord = nil
             }
+        } else {
+            undoRecord = StageTwoUndoRecord(
+                createdFiles: [],
+                movedPairs: staged.map {
+                    StageTwoUndoRecord.MovePair(
+                        source: $0.planItem.mediaItem.sourceURL,
+                        destination: $0.planItem.destinationURL
+                    )
+                },
+                restoredFromBackup: [],
+                createdDirectories: createdDirectories,
+                backupDirectory: nil
+            )
         }
 
         return StageTwoResult(
@@ -466,7 +587,8 @@ struct StageTwoExecutor {
             renamedCount: renamedCount,
             copiedCount: 0,
             metadataUpdatedCount: state.metadataCount,
-            skippedCount: skippedCount
+            skippedCount: skippedCount,
+            undoRecord: undoRecord
         )
     }
 
@@ -511,6 +633,7 @@ struct StageTwoExecutor {
             if cancelled() { throw WorkCancellationError.cancelled }
             try manager.moveItem(at: output, to: destination)
             state.record(destination)
+            state.recordPublished(destination)
             try manager.removeItem(at: directory)
         } catch {
             if error is WorkCancellationError || error is StageTwoExecutorError || (error as NSError).userInfo["PhotomuriStage"] != nil { throw error }
@@ -636,6 +759,7 @@ struct StageTwoExecutor {
         if let sidecarURL, let temporarySidecar {
             try manager.moveItem(at: temporarySidecar, to: sidecarURL)
             state.record(sidecarURL)
+            state.recordPublished(sidecarURL)
         }
     }
 
@@ -726,6 +850,7 @@ struct StageTwoExecutor {
         private let progress: ProgressHandler?
         private var next = 0
         private var urls: [URL] = []
+        private var published: [URL] = []
         private var movedPairs: [(URL, URL)] = []
         private var count = 0
         private var updated = 0
@@ -740,6 +865,7 @@ struct StageTwoExecutor {
             return next
         }
         func record(_ url: URL) { lock.lock(); defer { lock.unlock() }; urls.append(url) }
+        func recordPublished(_ url: URL) { lock.lock(); defer { lock.unlock() }; published.append(url) }
         func recordDirectMove(from source: URL, to destination: URL) {
             lock.lock(); defer { lock.unlock() }
             movedPairs.append((source, destination))
@@ -756,6 +882,7 @@ struct StageTwoExecutor {
             progress?(count, total)
         }
         var artifacts: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
+        var publishedFiles: [URL] { lock.lock(); defer { lock.unlock() }; return published }
         var directMoves: [(URL, URL)] { lock.lock(); defer { lock.unlock() }; return movedPairs }
         var completed: Int { lock.lock(); defer { lock.unlock() }; return count }
         var metadataCount: Int { lock.lock(); defer { lock.unlock() }; return updated }
@@ -804,6 +931,7 @@ struct StageTwoExecutor {
             try manager.copyItem(at: source, to: temporary)
             try manager.moveItem(at: temporary, to: destination)
             state.record(destination)
+            state.recordPublished(destination)
         } catch {
             let original = error as NSError
             throw NSError(domain: original.domain, code: original.code, userInfo: [
@@ -867,16 +995,22 @@ struct StageTwoExecutor {
 
     private func createDestinationDirectories(
         for items: [RenamePlanItem]
-    ) throws {
+    ) throws -> [URL] {
         let directories = Set(items.map {
             $0.destinationURL.deletingLastPathComponent()
         })
-        for directory in directories {
-            try fileManager.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
+        var newlyCreated: [URL] = []
+        for directory in directories.sorted(by: { $0.path.count < $1.path.count }) {
+            let existedBefore = fileManager.fileExists(atPath: directory.path)
+            if !existedBefore {
+                try fileManager.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: true
+                )
+                newlyCreated.append(directory)
+            }
         }
+        return newlyCreated
     }
 
     private func rollback(

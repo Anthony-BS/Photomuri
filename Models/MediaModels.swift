@@ -706,3 +706,298 @@ enum StageOneAnalyzerError: LocalizedError {
         }
     }
 }
+
+// MARK: - Post-Task Restore (Session Undo)
+
+nonisolated struct StageTwoUndoRecord: Sendable {
+    struct MovePair: Sendable {
+        let source: URL
+        let destination: URL
+    }
+
+    struct BackupPair: Sendable {
+        let original: URL
+        let backup: URL
+    }
+
+    let createdFiles: [URL]
+    let movedPairs: [MovePair]
+    let restoredFromBackup: [BackupPair]
+    let createdDirectories: [URL]
+    let backupDirectory: URL?
+
+    var hasChanges: Bool {
+        !createdFiles.isEmpty
+            || !movedPairs.isEmpty
+            || !restoredFromBackup.isEmpty
+            || !createdDirectories.isEmpty
+    }
+}
+
+nonisolated struct StageThreeUndoRecord: Sendable {
+    let createdFiles: [URL]
+    let createdDirectories: [URL]
+
+    var hasChanges: Bool {
+        !createdFiles.isEmpty || !createdDirectories.isEmpty
+    }
+}
+
+nonisolated struct WorkRestoreResult: Sendable {
+    let restoredFileCount: Int
+    let removedFileCount: Int
+    let removedDirectoryCount: Int
+}
+
+nonisolated enum WorkRestoreError: LocalizedError, Sendable {
+    case nothingToRestore
+    case missingOutputFile(String)
+    case missingBackupFile(String)
+    case destinationOccupied(String)
+    case restoreFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .nothingToRestore:
+            return "There are no changes to restore."
+        case .missingOutputFile(let filename):
+            return "Cannot restore because an output file was moved or removed outside Photomuri: \(filename)"
+        case .missingBackupFile(let filename):
+            return "Cannot restore because the temporary original backup is no longer available: \(filename)"
+        case .destinationOccupied(let filename):
+            return "Cannot restore because another file now exists at the original location: \(filename)"
+        case .restoreFailed(let detail):
+            return "Some files could not be restored: \(detail)"
+        }
+    }
+}
+
+/// Tracks active temporary backup folders so they are always removed on Done,
+/// window close, or application termination (⌘Q).
+nonisolated final class WorkRestoreCleanupRegistry: @unchecked Sendable {
+    static let shared = WorkRestoreCleanupRegistry()
+    private let lock = NSLock()
+    private var backupDirectories: Set<URL> = []
+
+    func register(_ directory: URL) {
+        lock.lock()
+        backupDirectories.insert(directory)
+        lock.unlock()
+    }
+
+    func unregister(_ directory: URL) {
+        lock.lock()
+        backupDirectories.remove(directory)
+        lock.unlock()
+    }
+
+    func cleanupAll(fileManager: FileManager = .default) {
+        lock.lock()
+        let dirs = backupDirectories
+        backupDirectories.removeAll()
+        lock.unlock()
+        for dir in dirs where fileManager.fileExists(atPath: dir.path) {
+            try? fileManager.removeItem(at: dir)
+        }
+    }
+}
+
+nonisolated struct WorkRestoreSession: Sendable {
+    var stageTwo: StageTwoUndoRecord?
+    var stageThree: StageThreeUndoRecord?
+
+    init(stageTwo: StageTwoUndoRecord? = nil, stageThree: StageThreeUndoRecord? = nil) {
+        self.stageTwo = stageTwo
+        self.stageThree = stageThree
+    }
+
+    var hasRestorableChanges: Bool {
+        (stageTwo?.hasChanges == true) || (stageThree?.hasChanges == true)
+    }
+
+    var hasBackupFiles: Bool {
+        stageTwo?.backupDirectory != nil
+    }
+
+    func registerBackup() {
+        if let dir = stageTwo?.backupDirectory {
+            WorkRestoreCleanupRegistry.shared.register(dir)
+        }
+    }
+
+    func discard(fileManager: FileManager = .default) {
+        guard let dir = stageTwo?.backupDirectory else { return }
+        WorkRestoreCleanupRegistry.shared.unregister(dir)
+        if fileManager.fileExists(atPath: dir.path) {
+            try? fileManager.removeItem(at: dir)
+        }
+    }
+
+    func restore(fileManager: FileManager = .default) throws -> WorkRestoreResult {
+        guard hasRestorableChanges else {
+            throw WorkRestoreError.nothingToRestore
+        }
+
+        let stageThreeFiles = stageThree?.createdFiles ?? []
+        let stageTwoFiles = stageTwo?.createdFiles ?? []
+        let movedPairs = stageTwo?.movedPairs ?? []
+        let backupPairs = stageTwo?.restoredFromBackup ?? []
+
+        // 1. Preflight safety checks before touching disk.
+        let pathsToDelete = Set(
+            (stageThreeFiles + stageTwoFiles).map { MediaPathKey.normalized($0) }
+        )
+        let moveDestinationKeys = Set(
+            movedPairs.map { MediaPathKey.normalized($0.destination) }
+        )
+
+        for pair in movedPairs {
+            guard fileManager.fileExists(atPath: pair.destination.path) else {
+                throw WorkRestoreError.missingOutputFile(pair.destination.lastPathComponent)
+            }
+            let sourceKey = MediaPathKey.normalized(pair.source)
+            if fileManager.fileExists(atPath: pair.source.path),
+               !pathsToDelete.contains(sourceKey),
+               !moveDestinationKeys.contains(sourceKey) {
+                throw WorkRestoreError.destinationOccupied(pair.source.lastPathComponent)
+            }
+        }
+
+        for pair in backupPairs {
+            guard fileManager.fileExists(atPath: pair.backup.path) else {
+                throw WorkRestoreError.missingBackupFile(pair.original.lastPathComponent)
+            }
+            let originalKey = MediaPathKey.normalized(pair.original)
+            if fileManager.fileExists(atPath: pair.original.path),
+               !pathsToDelete.contains(originalKey),
+               !moveDestinationKeys.contains(originalKey) {
+                throw WorkRestoreError.destinationOccupied(pair.original.lastPathComponent)
+            }
+        }
+
+        var errors: [String] = []
+        var removedFileCount = 0
+        var restoredFileCount = 0
+        var removedDirectoryCount = 0
+
+        // 2. Delete newly generated files (Stage 3 outputs first, then Stage 2 copies/sidecars/modified copies).
+        var deletedKeys = Set<String>()
+        for url in stageThreeFiles + stageTwoFiles {
+            let key = MediaPathKey.normalized(url)
+            guard deletedKeys.insert(key).inserted else { continue }
+            guard fileManager.fileExists(atPath: url.path) else { continue }
+            do {
+                try fileManager.removeItem(at: url)
+                removedFileCount += 1
+            } catch {
+                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+
+        // 3. Revert moved/renamed files back to their original paths.
+        if !movedPairs.isEmpty {
+            let sourceKeys = Set(movedPairs.map { MediaPathKey.normalized($0.source) })
+            let hasOverlap = movedPairs.contains { sourceKeys.contains(MediaPathKey.normalized($0.destination)) }
+            if hasOverlap {
+                var staged: [(temp: URL, original: URL)] = []
+                staged.reserveCapacity(movedPairs.count)
+                for pair in movedPairs {
+                    let temp = makeRestoreTemporaryURL(beside: pair.destination, fileManager: fileManager)
+                    do {
+                        try fileManager.moveItem(at: pair.destination, to: temp)
+                        staged.append((temp: temp, original: pair.source))
+                    } catch {
+                        errors.append("\(pair.destination.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+                for entry in staged {
+                    do {
+                        try fileManager.moveItem(at: entry.temp, to: entry.original)
+                        restoredFileCount += 1
+                    } catch {
+                        errors.append("\(entry.original.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+            } else {
+                for pair in movedPairs.reversed() {
+                    do {
+                        try fileManager.moveItem(at: pair.destination, to: pair.source)
+                        restoredFileCount += 1
+                    } catch {
+                        errors.append("\(pair.destination.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+
+        // 4. Restore untouched originals from temporary undo backup directory.
+        for pair in backupPairs {
+            do {
+                try fileManager.moveItem(at: pair.backup, to: pair.original)
+                restoredFileCount += 1
+            } catch {
+                errors.append("\(pair.original.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+
+        // 5. Remove the temporary backup folder once backups have been restored.
+        if let backupDir = stageTwo?.backupDirectory, errors.isEmpty {
+            WorkRestoreCleanupRegistry.shared.unregister(backupDir)
+            if fileManager.fileExists(atPath: backupDir.path) {
+                try? fileManager.removeItem(at: backupDir)
+            }
+        }
+
+        // 6. Remove only directories newly created during this task if they are now empty
+        // (ignoring Finder's .DS_Store created if the user opened the output folder).
+        let allDirs = (stageThree?.createdDirectories ?? []) + (stageTwo?.createdDirectories ?? [])
+        var seenDirKeys = Set<String>()
+        let uniqueDirs = allDirs
+            .filter { seenDirKeys.insert(MediaPathKey.normalized($0)).inserted }
+            .sorted { $0.path.count > $1.path.count }
+
+        for dir in uniqueDirs where fileManager.fileExists(atPath: dir.path) {
+            guard let contents = try? fileManager.contentsOfDirectory(atPath: dir.path) else {
+                continue
+            }
+            if contents.isEmpty {
+                if (try? fileManager.removeItem(at: dir)) != nil {
+                    removedDirectoryCount += 1
+                }
+            } else if contents == [".DS_Store"] {
+                let dsStore = dir.appendingPathComponent(".DS_Store")
+                var isDir: ObjCBool = false
+                if fileManager.fileExists(atPath: dsStore.path, isDirectory: &isDir), !isDir.boolValue {
+                    try? fileManager.removeItem(at: dsStore)
+                    if (try? fileManager.removeItem(at: dir)) != nil {
+                        removedDirectoryCount += 1
+                    }
+                }
+            }
+        }
+
+        if !errors.isEmpty {
+            throw WorkRestoreError.restoreFailed(errors.joined(separator: " / "))
+        }
+
+        return WorkRestoreResult(
+            restoredFileCount: restoredFileCount,
+            removedFileCount: removedFileCount,
+            removedDirectoryCount: removedDirectoryCount
+        )
+    }
+
+    private func makeRestoreTemporaryURL(beside url: URL, fileManager: FileManager) -> URL {
+        let folder = url.deletingLastPathComponent()
+        let ext = url.pathExtension
+        while true {
+            let name = ext.isEmpty
+                ? ".photomuri-restore-\(UUID().uuidString)"
+                : ".photomuri-restore-\(UUID().uuidString).\(ext)"
+            let candidate = folder.appendingPathComponent(name)
+            if !fileManager.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+    }
+}

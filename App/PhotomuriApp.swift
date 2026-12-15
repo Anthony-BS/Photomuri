@@ -55,6 +55,10 @@ private final class PhotomuriApplicationDelegate: NSObject, NSApplicationDelegat
         NSApplication.shared.applicationIconImage = dockIcon(from: icon)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        WorkRestoreCleanupRegistry.shared.cleanupAll()
+    }
+
     private func dockIcon(from artwork: NSImage) -> NSImage {
         // macOS does not mask an image assigned to applicationIconImage.
         // Render only the Dock presentation; keep the supplied artwork intact.
@@ -235,6 +239,7 @@ private struct PhotomuriManualView: View {
             paragraph("Read the completion window", "File Analysis shows the total supported files broken down by format and pairs, plus a count of ignored unsupported files when present. File Processing reports renamed and skipped filenames. Conversion reports converted and skipped shots.")
             paragraph("Environment & Safety Checks", "This separate section lists the bundled ExifTool version (when invoked) and preflight disk-space/write-access checks. Review warnings and errors before assuming every file was successfully processed.")
             paragraph("Open Output Folder", "Opens the working Location in Finder.")
+            paragraph("Restore", "Available in the completion window while it remains open. Click Open Output Folder to inspect your results first; if you want to revert, click Restore to undo renames, folder moves, metadata updates, and generated HEIC/AVIF files, and remove any newly created empty folders. Clicking Done or closing the window immediately removes any temporary backup files.")
             paragraph("Save Detailed Log…", "Saves a text report with settings, timestamps, analysis, source and destination paths, metadata details, conflicts and warnings. Review it before sharing: it can contain personal folder paths, filenames and capture metadata.")
             paragraph("Cancellation is not a full undo", "Click Cancel Task while working. During analysis, running metadata readers are stopped promptly before any files change. During file processing, Photomuri attempts to roll back that stage. During conversion, it removes outputs created in that conversion stage but keeps completed renaming and sorting results. Check the completion report for rollback errors.")
         case .finder:

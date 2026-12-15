@@ -16,7 +16,7 @@ The app is free to use. If it makes your day easier, voluntary donations help su
 - macOS 15.0 or later.
 - Xcode 27 for the current source project. Older Xcode versions have not been verified.
 
-Current app version: **1.0.2, build 7**.
+Current app version: **1.0.3, build 8**.
 
 ## Features
 
@@ -29,7 +29,7 @@ Current app version: **1.0.2, build 7**.
 - **Preserve Originals:** leave source media unchanged in the working folder and process copies instead.
 - **Performance:** independently set Rename/Metadata and Convert workers using text fields or up/down arrows. Each defaults to 4 and is limited to 1 through the active CPU count. When time-zone review is off and no videos require photo anchors, still images use fast parallel native Apple ImageIO analysis.
 - **Presets:** save reusable settings (including **Convert only JPEG** and **Sort into Subfolders by Format**) while keeping your last-used configuration between launches.
-- **Conveniences:** folder drag and drop, throttled file-count progress, a completion summary with unsupported-file reporting, result-folder opening, and detailed log export.
+- **Conveniences:** folder drag and drop, throttled file-count progress, a completion summary with unsupported-file reporting, result-folder opening, a one-click **Restore** button in the completion window (to inspect results first and revert to the pre-task state before clicking **Done**), and detailed log export.
 - **Finder service:** the bundled “Organize with Photomuri” service sets the selected folder as Location. You still click Start in the app.
 
 Media processing works offline. Photomuri uses bundled ExifTool for metadata and Apple ImageIO for image conversion. It does not upload your media; website and donation links open external sites only when you choose them.

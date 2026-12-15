@@ -23,8 +23,18 @@ struct WorkLogView: View {
     let quality: String
     let renameTasks: Int
     let conversionTasks: Int
+    let restoreSession: WorkRestoreSession?
+    let onRestored: (() -> Void)?
     let onClose: () -> Void
     @State private var logActionMessage: String?
+    @State private var showRestoreConfirmation = false
+    @State private var isRestoring = false
+    @State private var restoreResult: WorkRestoreResult?
+    @State private var restoreError: String?
+
+    private var canRestore: Bool {
+        restoreResult == nil && (restoreSession?.hasRestorableChanges == true)
+    }
 
     private var completedSuccessfully: Bool {
         errorMessage == nil &&
@@ -99,6 +109,29 @@ struct WorkLogView: View {
                         .foregroundStyle(wasCancelled ? .orange : .red)
                         .textSelection(.enabled)
                 }
+
+                if isRestoring {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Restoring files to their pre-task state…")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
+                }
+
+                if let restoreResult {
+                    logRow(
+                        title: "Restore",
+                        detail: restoreDetail(restoreResult)
+                    )
+                }
+
+                if let restoreError {
+                    Text(restoreError)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,10 +167,20 @@ struct WorkLogView: View {
                 .disabled(workFolder == nil)
 
                 Button("Save Detailed Log…", action: saveDetailedLog)
+                    .disabled(isRestoring)
 
                 Spacer()
+
+                if canRestore {
+                    Button("Restore") {
+                        showRestoreConfirmation = true
+                    }
+                    .disabled(isRestoring)
+                }
+
                 Button("Done", action: onClose)
                     .keyboardShortcut(.defaultAction)
+                    .disabled(isRestoring)
             }
             if let logActionMessage {
                 Text(logActionMessage)
@@ -147,9 +190,54 @@ struct WorkLogView: View {
         }
         .padding(24)
         .frame(width: 680)
+        .interactiveDismissDisabled(isRestoring)
+        .alert("Restore files to their original state?", isPresented: $showRestoreConfirmation) {
+            Button("Cancel", role: .cancel) { }
+            Button("Restore", role: .destructive) {
+                performRestore()
+            }
+        } message: {
+            Text("All changes made during this task will be undone: generated copies and HEIC/AVIF files will be deleted, and renamed or updated files will be restored to their pre-task state. Newly created empty folders will also be removed.")
+        }
+    }
+
+    private func performRestore() {
+        guard let session = restoreSession, !isRestoring else { return }
+        isRestoring = true
+        restoreError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let result = try session.restore()
+                DispatchQueue.main.async {
+                    isRestoring = false
+                    restoreResult = result
+                    onRestored?()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isRestoring = false
+                    restoreError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func restoreDetail(_ result: WorkRestoreResult) -> String {
+        var parts: [String] = []
+        if result.restoredFileCount > 0 {
+            parts.append("Restored: \(result.restoredFileCount)")
+        }
+        if result.removedFileCount > 0 {
+            parts.append("Removed generated files: \(result.removedFileCount)")
+        }
+        if result.removedDirectoryCount > 0 {
+            parts.append("Removed empty folders: \(result.removedDirectoryCount)")
+        }
+        return parts.isEmpty ? "Completed" : parts.joined(separator: ", ")
     }
 
     private var statusTitle: String {
+        if restoreResult != nil { return "Changes Restored" }
         if completedWithWarnings { return "Task Completed with Warnings" }
         if completedSuccessfully { return "Task Completed" }
         if wasCancelled { return "Task Cancelled" }
@@ -219,6 +307,8 @@ struct WorkLogView: View {
             lines.append("HEIC/AVIF conversion: \(efficientVersionEnabled ? "Completion not recorded" : "Disabled")")
         }
         if let errorMessage { lines.append("Error/Cancellation: \(errorMessage)") }
+        if let restoreResult { lines.append("Restore: \(restoreDetail(restoreResult))") }
+        if let restoreError { lines.append("Restore error: \(restoreError)") }
         if let analysis {
             lines.append("\n[File Analysis & Destinations]")
             lines.append("Capture times are the local times used in filenames. Metadata fields show the values read during analysis.")
@@ -269,6 +359,7 @@ struct WorkLogView: View {
     }
 
     private var statusIconName: String {
+        if restoreResult != nil { return "arrow.uturn.backward.circle.fill" }
         if completedWithWarnings { return "exclamationmark.triangle.fill" }
         if completedSuccessfully { return "checkmark.circle.fill" }
         if wasCancelled { return "stop.circle.fill" }
@@ -276,6 +367,7 @@ struct WorkLogView: View {
     }
 
     private var statusColor: Color {
+        if restoreResult != nil { return .blue }
         if completedWithWarnings { return .orange }
         if completedSuccessfully { return .green }
         return .orange
