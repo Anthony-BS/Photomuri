@@ -35,7 +35,8 @@ struct StageOneAnalyzer {
         updateCaptureMetadata: Bool = false,
         captureSnapshot: Bool = true,
         preferFastImageIO: Bool = false,
-        workerCount: Int = WorkerConcurrency.defaultCount,
+        workerCount: Int = HardwarePerformanceProfile.detect().fastImageIOAnalysisWorkers,
+        exifToolWorkerCount: Int = HardwarePerformanceProfile.detect().exifToolAnalysisWorkers,
         metadataSnapshot: StageOneMetadataSnapshot? = nil,
         cancellationToken: WorkCancellationToken? = nil,
         observer: StageOneAnalysisObserver? = nil,
@@ -50,13 +51,14 @@ struct StageOneAnalyzer {
             sortIntoSubfolders: sortIntoSubfolders, updateCaptureMetadata: updateCaptureMetadata,
             captureSnapshot: captureSnapshot, preferFastImageIO: preferFastImageIO,
             workerCount: WorkerConcurrency.limit(workerCount),
+            exifToolWorkerCount: WorkerConcurrency.limit(exifToolWorkerCount),
             metadataSnapshot: metadataSnapshot, cancellationToken: cancellationToken, observer: observer, progress: progress)
     }
 
     private func analyzePrepared(
         folderURL: URL, renameTemplate: String, timeZoneOverride: TimeZone?, renameEnabled: Bool,
         preserveOriginals: Bool, sortIntoSubfolders: Bool, updateCaptureMetadata: Bool,
-        captureSnapshot: Bool, preferFastImageIO: Bool, workerCount: Int,
+        captureSnapshot: Bool, preferFastImageIO: Bool, workerCount: Int, exifToolWorkerCount: Int,
         metadataSnapshot: StageOneMetadataSnapshot?,
         cancellationToken: WorkCancellationToken?, observer: StageOneAnalysisObserver?, progress: ProgressHandler?
     ) throws -> StageOneResult {
@@ -101,6 +103,7 @@ struct StageOneAnalyzer {
                 sortIntoSubfolders: sortIntoSubfolders,
                 updateCaptureMetadata: updateCaptureMetadata,
                 workerCount: workerCount,
+                exifToolWorkerCount: exifToolWorkerCount,
                 cancellationToken: cancellationToken,
                 observer: observer,
                 progressState: progressState
@@ -115,7 +118,11 @@ struct StageOneAnalyzer {
                                       version: reusable.exifToolVersion)
         } else {
             observer?.phaseChanged(.readingMetadata)
-            raw = try readExifToolMetadata(for: fileURLs, cancellationToken: cancellationToken) { completed in
+            raw = try readExifToolMetadata(
+                for: fileURLs,
+                workerCount: exifToolWorkerCount,
+                cancellationToken: cancellationToken
+            ) { completed in
                 progressState.report(min(completed, max(total - 1, 0)))
             }
         }
@@ -221,6 +228,7 @@ struct StageOneAnalyzer {
         sortIntoSubfolders: Bool,
         updateCaptureMetadata: Bool,
         workerCount: Int,
+        exifToolWorkerCount: Int,
         cancellationToken: WorkCancellationToken?,
         observer: StageOneAnalysisObserver?,
         progressState: AnalysisProgressReporter
@@ -304,7 +312,11 @@ struct StageOneAnalyzer {
         var exifMetadata: ExifToolMetadata?
         if !exifToolURLs.isEmpty {
             let baseCompleted = box.resolved.count
-            let raw = try readExifToolMetadata(for: exifToolURLs, cancellationToken: cancellationToken) { done in
+            let raw = try readExifToolMetadata(
+                for: exifToolURLs,
+                workerCount: exifToolWorkerCount,
+                cancellationToken: cancellationToken
+            ) { done in
                 progressState.report(min(baseCompleted + done, maxReportBeforeDone))
             }
             exifMetadata = try resolveExifToolMetadata(raw, for: exifToolURLs, timeZoneOverride: nil,
@@ -642,6 +654,7 @@ struct StageOneAnalyzer {
 
     private func readExifToolMetadata(
         for fileURLs: [URL],
+        workerCount: Int = 1,
         cancellationToken: WorkCancellationToken?,
         progress: @escaping (Int) -> Void
     ) throws -> RawExifToolMetadata {
@@ -658,7 +671,6 @@ struct StageOneAnalyzer {
         let perlExecutableURL = exifTool.perlExecutableURL
         let perlLibraryURL = exifTool.perlLibraryURL
 
-        var metadataRecords: [[String: Any]] = []
         var warnings: [MetadataReadWarning] = []
         var version: String?
         var cacheable = true
@@ -681,99 +693,211 @@ struct StageOneAnalyzer {
         }
 
         // Keep each Process invocation comfortably below the command-line
-        // argument limit even when a folder contains many files.
-        var completedInEarlierBatches = 0
-        for batch in fileURLs.chunked(into: 200) {
-            try cancellationToken?.check()
-            let batchBase = completedInEarlierBatches
-            defer {
-                completedInEarlierBatches += batch.count
-                progress(completedInEarlierBatches)
+        // argument limit. For larger folders (60+ files) on multi-core Apple Silicon,
+        // split into balanced chunks and run multiple ExifTool workers in parallel.
+        let effectiveWorkers = fileURLs.count >= 60 ? max(workerCount, 1) : 1
+        let chunkSize: Int
+        if effectiveWorkers > 1 {
+            chunkSize = min(200, max(30, (fileURLs.count + effectiveWorkers - 1) / effectiveWorkers))
+        } else {
+            chunkSize = 200
+        }
+        let batches = fileURLs.chunked(into: chunkSize)
+        let concurrentWorkers = min(effectiveWorkers, batches.count)
+
+        final class ExifBatchState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var nextIndex = 0
+            private var batchProgress: [Int]
+            private var results: [([[String: Any]], [MetadataReadWarning], Bool)]
+            private var cancelled = false
+
+            init(batchCount: Int) {
+                self.batchProgress = Array(repeating: 0, count: batchCount)
+                self.results = Array(repeating: ([], [], true), count: batchCount)
             }
-            let arguments = [
-                executableURL.path,
-                "-json",
-                "-progress",
-                "-a", "-G1:4:5",
-                "-charset", "filename=UTF8",
-                // Keep native date text. ExifTool's %z invents the Mac's
-                // system offset for zone-less camera dates; that is not a
-                // recorded camera offset and must not override WorldTime.
-                "-Error",
-                "-Warning",
-                "-Make",
-                "-Model",
-                "-FileType",
-                "-SubSecDateTimeOriginal",
-                "-DateTimeOriginal",
-                "-OffsetTimeOriginal",
-                "-TimeZone",
-                "-DaylightSavings",
-                "-CreationDate",
-                // Avoid Nikon's maker-note CreateDate shadowing the raw
-                // QuickTime timestamp in native camera videos.
-                "-EXIF:CreateDate",
-                "-QuickTime:CreateDate",
-                "-MediaCreateDate",
-                "-TrackCreateDate"
-            ] + batch.map(\.path)
+
+            func claim(limit: Int, isCancelled: Bool) -> Int? {
+                lock.lock(); defer { lock.unlock() }
+                if isCancelled || cancelled {
+                    cancelled = true
+                    return nil
+                }
+                guard nextIndex < limit else { return nil }
+                defer { nextIndex += 1 }
+                return nextIndex
+            }
+
+            func updateProgress(batchIndex: Int, completed: Int) -> Int {
+                lock.lock(); defer { lock.unlock() }
+                if completed > batchProgress[batchIndex] {
+                    batchProgress[batchIndex] = completed
+                }
+                return batchProgress.reduce(0, +)
+            }
+
+            func store(batchIndex: Int, records: [[String: Any]], warnings: [MetadataReadWarning], cacheable: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                results[batchIndex] = (records, warnings, cacheable)
+            }
+
+            func markCancelled() {
+                lock.lock(); defer { lock.unlock() }
+                cancelled = true
+            }
+
+            var wasCancelled: Bool {
+                lock.lock(); defer { lock.unlock() }
+                return cancelled
+            }
+
+            var orderedResults: [([[String: Any]], [MetadataReadWarning], Bool)] {
+                lock.lock(); defer { lock.unlock() }
+                return results
+            }
+        }
+
+        let commonFlags = [
+            executableURL.path,
+            "-json",
+            "-progress",
+            "-a", "-G1:4:5",
+            "-charset", "filename=UTF8",
+            // Keep native date text. ExifTool's %z invents the Mac's
+            // system offset for zone-less camera dates; that is not a
+            // recorded camera offset and must not override WorldTime.
+            "-Error",
+            "-Warning",
+            "-Make",
+            "-Model",
+            "-FileType",
+            "-SubSecDateTimeOriginal",
+            "-DateTimeOriginal",
+            "-OffsetTimeOriginal",
+            "-TimeZone",
+            "-DaylightSavings",
+            "-CreationDate",
+            // Avoid Nikon's maker-note CreateDate shadowing the raw
+            // QuickTime timestamp in native camera videos.
+            "-EXIF:CreateDate",
+            "-QuickTime:CreateDate",
+            "-MediaCreateDate",
+            "-TrackCreateDate"
+        ]
+
+        let batchState = ExifBatchState(batchCount: batches.count)
+        let runOneBatch: (Int) -> Void = { batchIndex in
+            let batch = batches[batchIndex]
+            defer {
+                let totalDone = batchState.updateProgress(batchIndex: batchIndex, completed: batch.count)
+                progress(totalDone)
+            }
+            let arguments = commonFlags + batch.map(\.path)
             do {
-                let result = try ExifToolProcessRunner.run(arguments: arguments, libraryURL: libraryURL,
+                let result = try ExifToolProcessRunner.run(
+                    arguments: arguments,
+                    libraryURL: libraryURL,
                     perlLibraryURL: perlLibraryURL,
-                    stage: "1/3 metadata analysis", filenames: batch.map(\.lastPathComponent),
+                    stage: "1/3 metadata analysis",
+                    filenames: batch.map(\.lastPathComponent),
                     executableURL: perlExecutableURL,
                     stderrLineHandler: { line in
                         guard let started = Self.exifToolProgressIndex(in: line, batchTotal: batch.count) else { return }
                         // ExifTool reports just before opening the next file.
                         // Its predecessor is complete; do not count the current
                         // file until the next marker or batch exit arrives.
-                        progress(batchBase + started - 1)
+                        let totalDone = batchState.updateProgress(batchIndex: batchIndex, completed: started - 1)
+                        progress(totalDone)
                     },
                     cancelled: cancellationToken.map { token in { token.isCancelled } },
-                    timeout: 300)
+                    timeout: 300
+                )
                 guard result.status == 0 else {
-                    cacheable = false
-                    warnings.append(contentsOf: batch.map {
+                    let batchWarnings = batch.map {
                         MetadataReadWarning(
                             sourceURL: $0,
                             message: "1/3 metadata analysis — \($0.lastPathComponent): ExifTool exit \(result.status). \(result.error) Using the file date instead."
                         )
-                    })
-                    continue
+                    }
+                    batchState.store(batchIndex: batchIndex, records: [], warnings: batchWarnings, cacheable: false)
+                    return
                 }
 
                 guard let records = try JSONSerialization.jsonObject(
                         with: Data(result.output.utf8)
                       ) as? [[String: Any]] else {
-                    cacheable = false
-                    warnings.append(contentsOf: batch.map {
+                    let batchWarnings = batch.map {
                         MetadataReadWarning(
                             sourceURL: $0,
                             message: "1/3 metadata analysis — \($0.lastPathComponent): Cannot parse the ExifTool analysis results. Using the file date instead."
                         )
-                    })
-                    continue
+                    }
+                    batchState.store(batchIndex: batchIndex, records: [], warnings: batchWarnings, cacheable: false)
+                    return
                 }
 
-                metadataRecords.append(contentsOf: records.map(normalizedMetadataRecord))
+                batchState.store(batchIndex: batchIndex, records: records, warnings: [], cacheable: true)
             } catch {
-                cacheable = false
                 if cancellationToken?.isCancelled == true {
-                    throw WorkCancellationError.cancelled
+                    batchState.markCancelled()
+                    return
                 }
                 // Analysis still continues through ImageIO and file dates.
                 let original = error as NSError
-                warnings.append(contentsOf: batch.map {
+                let batchWarnings = batch.map {
                     MetadataReadWarning(
                         sourceURL: $0,
                         message: "1/3 metadata analysis — \($0.lastPathComponent): \(error.localizedDescription) [\(original.domain) code \(original.code)] Using the file date instead."
                     )
-                })
-                continue
+                }
+                batchState.store(batchIndex: batchIndex, records: [], warnings: batchWarnings, cacheable: false)
+            }
+        }
+
+        if concurrentWorkers <= 1 {
+            for batchIndex in 0..<batches.count {
+                try cancellationToken?.check()
+                runOneBatch(batchIndex)
+                if batchState.wasCancelled {
+                    throw WorkCancellationError.cancelled
+                }
+            }
+        } else {
+            let group = DispatchGroup()
+            let queue = DispatchQueue(
+                label: "com.byastra.photomuri.exiftool-analysis",
+                qos: .userInitiated,
+                attributes: .concurrent
+            )
+            for _ in 0..<concurrentWorkers {
+                group.enter()
+                queue.async {
+                    defer { group.leave() }
+                    while let batchIndex = batchState.claim(
+                        limit: batches.count,
+                        isCancelled: cancellationToken?.isCancelled == true
+                    ) {
+                        autoreleasepool {
+                            runOneBatch(batchIndex)
+                        }
+                    }
+                }
+            }
+            group.wait()
+            if batchState.wasCancelled || cancellationToken?.isCancelled == true {
+                throw WorkCancellationError.cancelled
             }
         }
 
         try cancellationToken?.check()
+
+        var metadataRecords: [[String: Any]] = []
+        metadataRecords.reserveCapacity(fileURLs.count)
+        for (batchRecords, batchWarnings, batchCacheable) in batchState.orderedResults {
+            if !batchCacheable { cacheable = false }
+            warnings.append(contentsOf: batchWarnings)
+            metadataRecords.append(contentsOf: batchRecords.map(normalizedMetadataRecord))
+        }
 
         return RawExifToolMetadata(records: metadataRecords, warnings: warnings, version: version, cacheable: cacheable)
     }

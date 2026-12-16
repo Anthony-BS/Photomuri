@@ -20,13 +20,10 @@ struct ContentView: View {
     @State private var showEfficientVersionGuide = false
     @State private var showPreserveOriginalsGuide = false
     @State private var showSortIntoSubfoldersGuide = false
-    @State private var showPerformanceGuide = false
-    @AppStorage("settings.renameWorkers") private var renameWorkersText = "4"
-    @AppStorage("settings.conversionWorkers") private var conversionWorkersText = "4"
-    @State private var workRenameConcurrency = WorkerConcurrency.limit(4)
-    @State private var workConversionConcurrency = WorkerConcurrency.limit(4)
-    private enum WorkerField: Hashable { case rename, conversion }
-    @FocusState private var focusedWorkerField: WorkerField?
+    @State private var workHardwareProfile = HardwarePerformanceProfile.detect()
+    @State private var workAnalysisConcurrency = HardwarePerformanceProfile.detect().exifToolAnalysisWorkers
+    @State private var workRenameConcurrency = HardwarePerformanceProfile.detect().fileProcessingWorkers
+    @State private var workConversionConcurrency = HardwarePerformanceProfile.detect().heicConversionWorkers
 
     @AppStorage("settings.renameFiles")
     private var renameFiles = true
@@ -230,10 +227,6 @@ struct ContentView: View {
 
             Divider()
 
-            performanceSection
-
-            Divider()
-
             folderAndStartSection
         }
         .padding(.horizontal, 24)
@@ -260,12 +253,7 @@ struct ContentView: View {
             Text(folderDropError ?? "")
         }
         .onAppear {
-            finishWorkerEdit(.rename)
-            finishWorkerEdit(.conversion)
             restoreSelectedFolderIfNeeded()
-        }
-        .onChange(of: focusedWorkerField) { previous, _ in
-            if let previous { finishWorkerEdit(previous) }
         }
         .onOpenURL { url in
             NSApp.activate(ignoringOtherApps: true)
@@ -337,6 +325,8 @@ struct ContentView: View {
                 sortIntoSubfolders: sortIntoSubfolders,
                 metadataEnabled: reviewTimeZone && updateCaptureMetadata,
                 quality: heicQuality,
+                hardwareProfileSummary: workHardwareProfile.summaryDescription,
+                analysisTasks: workAnalysisConcurrency,
                 renameTasks: workRenameConcurrency,
                 conversionTasks: workConversionConcurrency,
                 restoreSession: activeRestoreSession,
@@ -372,15 +362,12 @@ struct ContentView: View {
                        preserveOriginals: preserveOriginals,
                        timeZoneIdentifier: selectedTimeZoneIdentifier,
                        applyDaylightSavingTime: applyDaylightSavingTime,
-                       renameWorkers: WorkerConcurrency.validatedCount(renameWorkersText),
-                       conversionWorkers: WorkerConcurrency.validatedCount(conversionWorkersText),
                        convertOnlyJPEG: convertOnlyJPEG,
                        sortIntoSubfolders: sortIntoSubfolders)
     }
 
     private var matchingPresetID: String {
-        guard workersAreValid else { return "" }
-        return presetStore.matchingID(for: currentSettings, preferredID: preferredPresetID)
+        presetStore.matchingID(for: currentSettings, preferredID: preferredPresetID)
     }
 
     private var currentPreset: SettingsPreset? {
@@ -420,7 +407,6 @@ struct ContentView: View {
             .help(currentPreset?.name ?? "The current settings do not match a saved preset.")
             Spacer(minLength: 0)
             Button("Save…") { showSavePreset = true }
-                .disabled(!workersAreValid)
             Button("Manage…") { showManagePresets = true }
         }
         .disabled(isWorking)
@@ -442,8 +428,6 @@ struct ContentView: View {
         sortIntoSubfolders = settings.sortsIntoSubfolders
         selectedTimeZoneIdentifier = settings.timeZoneIdentifier
         applyDaylightSavingTime = settings.usesDaylightSavingTime
-        renameWorkersText = String(WorkerConcurrency.limit(settings.requestedRenameWorkers))
-        conversionWorkersText = String(WorkerConcurrency.limit(settings.requestedConversionWorkers))
     }
 
     // MARK: - Folder Drop Feedback
@@ -486,100 +470,6 @@ struct ContentView: View {
     }
 
     // MARK: - Bottom Work Area
-
-    private var activeCPUCount: Int { max(ProcessInfo.processInfo.activeProcessorCount, 1) }
-
-    private var workersAreValid: Bool {
-        WorkerConcurrency.validatedCount(renameWorkersText) != nil &&
-        WorkerConcurrency.validatedCount(conversionWorkersText) != nil
-    }
-
-    private func workerBinding(_ field: WorkerField) -> Binding<String> {
-        Binding(get: {
-            field == .rename ? renameWorkersText : conversionWorkersText
-        }, set: { value in
-            let normalized = WorkerConcurrency.normalizedInput(value)
-            if field == .rename { renameWorkersText = normalized }
-            else { conversionWorkersText = normalized }
-        })
-    }
-
-    private func finishWorkerEdit(_ field: WorkerField) {
-        let text = field == .rename ? renameWorkersText : conversionWorkersText
-        let normalized = WorkerConcurrency.normalizedInput(text)
-        let value = WorkerConcurrency.validatedCount(normalized) ?? WorkerConcurrency.limit(4)
-        if field == .rename { renameWorkersText = String(value) }
-        else { conversionWorkersText = String(value) }
-    }
-
-    private func workerStepperBinding(_ field: WorkerField) -> Binding<Int> {
-        Binding(get: {
-            let text = field == .rename ? renameWorkersText : conversionWorkersText
-            let normalized = WorkerConcurrency.normalizedInput(text)
-            return WorkerConcurrency.validatedCount(normalized) ?? WorkerConcurrency.limit(4)
-        }, set: { value in
-            workerBinding(field).wrappedValue = String(WorkerConcurrency.limit(value))
-        })
-    }
-
-    private var performanceSection: some View {
-        HStack(spacing: 10) {
-            Text("Performance").font(.headline).fixedSize()
-            Button { showPerformanceGuide.toggle() } label: {
-                Image(systemName: "info.circle").foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("About Worker Counts")
-            .help("About Worker Counts")
-            .popover(isPresented: $showPerformanceGuide, arrowEdge: .leading) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Worker Counts").font(.headline)
-                    Text("Rename/Metadata controls concurrent renaming, sorting, copying, metadata updates, and fast ImageIO analysis (when time-zone review is off). Convert controls concurrent HEIC/AVIF conversions.")
-                    Text("Default: 4 workers for each stage. Enter a whole number from 1 to \(activeCPUCount), the active CPU count on this Mac. Out-of-range numbers are adjusted automatically.")
-                    Text("These are concurrent file tasks, not dedicated CPU cores. macOS schedules the work, and an encoder may use additional threads.")
-                    Text("Higher counts use more memory and may slow other apps. More workers are not always faster; compare the stages separately. Settings are saved and included in presets.")
-                        .foregroundStyle(.secondary)
-                }
-                .padding(20).frame(width: 390, alignment: .leading)
-            }
-            HStack(spacing: 6) {
-                Text("Rename/Metadata").fixedSize()
-                TextField("4", text: workerBinding(.rename))
-                    .textFieldStyle(.roundedBorder).frame(width: 44)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focusedWorkerField, equals: .rename)
-                    .onSubmit { finishWorkerEdit(.rename) }
-                    .accessibilityLabel("Rename/Metadata workers")
-                    .help("Concurrent file processing tasks: 1–\(activeCPUCount). Default: 4.")
-                Stepper("Rename/Metadata workers", value: workerStepperBinding(.rename), in: 1...activeCPUCount)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .fixedSize()
-                    .help("Adjust Rename/Metadata workers: 1–\(activeCPUCount).")
-            }
-            .disabled(isWorking)
-            HStack(spacing: 6) {
-                Text("Convert").fixedSize()
-                TextField("4", text: workerBinding(.conversion))
-                    .textFieldStyle(.roundedBorder).frame(width: 44)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focusedWorkerField, equals: .conversion)
-                    .onSubmit { finishWorkerEdit(.conversion) }
-                    .accessibilityLabel("Convert workers")
-                    .help("Concurrent HEIC/AVIF tasks: 1–\(activeCPUCount). Default: 4.")
-                Stepper("Convert workers", value: workerStepperBinding(.conversion), in: 1...activeCPUCount)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .fixedSize()
-                    .help("Adjust Convert workers: 1–\(activeCPUCount).")
-            }
-            .disabled(isWorking)
-            Text("1–\(activeCPUCount)")
-                .font(.caption).foregroundStyle(workersAreValid ? Color.secondary : .red)
-                .help(workersAreValid ? "Allowed workers per stage." : "Enter a whole number from 1 to \(activeCPUCount).")
-            Spacer(minLength: 0)
-        }
-    }
 
     private var folderAndStartSection: some View {
         HStack(spacing: 10) {
@@ -672,7 +562,7 @@ struct ContentView: View {
         if isWorking { return isCancellationRequested }
         return selectedFolder == nil ||
         (renameFiles && !templateValidation.isValid) ||
-        !qualityIsValid || !workersAreValid
+        !qualityIsValid
     }
 
     private var isWorking: Bool {
@@ -848,16 +738,20 @@ struct ContentView: View {
     // MARK: - Workflow
 
     private func runWorkflow() {
-        guard let selectedFolder,
-              let renameCount = WorkerConcurrency.validatedCount(renameWorkersText),
-              let convertCount = WorkerConcurrency.validatedCount(conversionWorkersText) else {
+        guard let selectedFolder else {
             return
         }
 
         workStartedAt = Date()
-        let activeCPUs = ProcessInfo.processInfo.activeProcessorCount
-        workRenameConcurrency = WorkerConcurrency.limit(renameCount, activeProcessorCount: activeCPUs)
-        workConversionConcurrency = WorkerConcurrency.limit(convertCount, activeProcessorCount: activeCPUs)
+        let profile = HardwarePerformanceProfile.detect()
+        workHardwareProfile = profile
+        let shouldReviewTimeZone = reviewTimeZone
+        let shouldUpdateMetadata = reviewTimeZone && updateCaptureMetadata
+        workAnalysisConcurrency = shouldReviewTimeZone
+            ? profile.exifToolAnalysisWorkers
+            : profile.fastImageIOAnalysisWorkers
+        workRenameConcurrency = profile.fileProcessingWorkers
+        workConversionConcurrency = profile.conversionWorkers(for: efficientImageFormat)
         discardRestoreSession()
         workFinishedAt = nil
         stageOneResult = nil
@@ -881,9 +775,8 @@ struct ContentView: View {
         let renameEnabled = renameFiles
         let keepOriginals = preserveOriginals
         let sortSubfolders = sortIntoSubfolders
-        let shouldReviewTimeZone = reviewTimeZone
-        let shouldUpdateMetadata = reviewTimeZone && updateCaptureMetadata
-        let analysisWorkers = workRenameConcurrency
+        let fastImageIOWorkers = profile.fastImageIOAnalysisWorkers
+        let exifToolWorkers = profile.exifToolAnalysisWorkers
         let progressThrottle = UIProgressThrottle()
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -898,7 +791,8 @@ struct ContentView: View {
                     updateCaptureMetadata: shouldUpdateMetadata,
                     captureSnapshot: shouldReviewTimeZone,
                     preferFastImageIO: !shouldReviewTimeZone,
-                    workerCount: analysisWorkers,
+                    workerCount: fastImageIOWorkers,
+                    exifToolWorkerCount: exifToolWorkers,
                     cancellationToken: token,
                     observer: StageOneAnalysisObserver { phase in
                         DispatchQueue.main.async { analysisPhase = phase }
@@ -968,6 +862,8 @@ struct ContentView: View {
         let shouldUpdateMetadata = reviewTimeZone && updateCaptureMetadata
         let useDST = applyDaylightSavingTime
         let snapshot = stageOneResult?.metadataSnapshot
+        let fastImageIOWorkers = workHardwareProfile.fastImageIOAnalysisWorkers
+        let exifToolWorkers = workHardwareProfile.exifToolAnalysisWorkers
         let progressThrottle = UIProgressThrottle()
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -981,6 +877,8 @@ struct ContentView: View {
                     sortIntoSubfolders: sortSubfolders,
                     updateCaptureMetadata: shouldUpdateMetadata,
                     captureSnapshot: false,
+                    workerCount: fastImageIOWorkers,
+                    exifToolWorkerCount: exifToolWorkers,
                     metadataSnapshot: snapshot,
                     cancellationToken: token,
                     observer: StageOneAnalysisObserver { phase in
@@ -1037,7 +935,11 @@ struct ContentView: View {
         let token = cancellationToken ?? WorkCancellationToken()
         cancellationToken = token
         let workFolder = selectedFolder
-        let workers = workRenameConcurrency
+        let writesMetadata = shouldUpdateMetadata && analysis.timeZoneOverrideIdentifier != nil
+        let workers = writesMetadata
+            ? workHardwareProfile.metadataWriteWorkers
+            : workHardwareProfile.fileProcessingWorkers
+        workRenameConcurrency = workers
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -1119,7 +1021,8 @@ struct ContentView: View {
             shot.conversionCandidate(for: format, convertOnlyJPEG: onlyJPEG) != nil
         }.count)
         isConvertingHEIC = true
-        let workers = workConversionConcurrency
+        let workers = workHardwareProfile.conversionWorkers(for: format)
+        workConversionConcurrency = workers
         let token = cancellationToken ?? WorkCancellationToken()
         cancellationToken = token
         let progressThrottle = UIProgressThrottle()

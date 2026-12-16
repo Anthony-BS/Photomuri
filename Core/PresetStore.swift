@@ -12,14 +12,10 @@ struct PresetSettings: Codable, Equatable {
     var preserveOriginals: Bool
     var timeZoneIdentifier: String
     // Optional on disk so presets from earlier builds remain readable.
+    // Obsolete failSafe, performanceMode, renameWorkers, and conversionWorkers
+    // JSON keys are ignored on decode; concurrency is tuned automatically.
     var applyDaylightSavingTime: Bool? = true
     var usesDaylightSavingTime: Bool { applyDaylightSavingTime ?? true }
-    // Optional for backward compatibility. Obsolete performanceMode JSON is
-    // ignored; old presets keep their other settings and start at 4/4.
-    var renameWorkers: Int? = nil
-    var conversionWorkers: Int? = nil
-    var requestedRenameWorkers: Int { renameWorkers ?? WorkerConcurrency.defaultCount }
-    var requestedConversionWorkers: Int { conversionWorkers ?? WorkerConcurrency.defaultCount }
     var convertOnlyJPEG: Bool? = true
     var convertsOnlyJPEG: Bool { convertOnlyJPEG ?? true }
     var sortIntoSubfolders: Bool? = true
@@ -35,9 +31,7 @@ struct PresetSettings: Codable, Equatable {
         lhs.preserveOriginals == rhs.preserveOriginals &&
         lhs.sortsIntoSubfolders == rhs.sortsIntoSubfolders &&
         lhs.timeZoneIdentifier == rhs.timeZoneIdentifier &&
-        lhs.usesDaylightSavingTime == rhs.usesDaylightSavingTime &&
-        lhs.requestedRenameWorkers == rhs.requestedRenameWorkers &&
-        lhs.requestedConversionWorkers == rhs.requestedConversionWorkers
+        lhs.usesDaylightSavingTime == rhs.usesDaylightSavingTime
     }
 
     static func defaults(timeZone: TimeZone = .current) -> Self {

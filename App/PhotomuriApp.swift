@@ -240,7 +240,7 @@ private struct PhotomuriManualView: View {
             paragraph("Preserve Originals", "On: source media stay in the original Location with their existing names and metadata. Photomuri processes copies into format subfolders (when Sort into Subfolders by Format is on) or with renamed filenames in the Location. Off: source media are moved/renamed directly and may have metadata changed. The original-file confirmation appears only when Preserve Originals is off.")
             paragraph("Sort into Subfolders by Format", "On (default): files are placed into format subfolders (JPG, HEIC, PNG, TIFF, RAW, VIDEO, etc.), even when only Rename Files is enabled. Off: files are renamed or updated directly inside the Location without format subfolders. Converted HEIC/AVIF outputs are still placed in a HEIC or AVIF subfolder inside the Location.")
         case .results:
-            paragraph("Progress", "The three processing stages are 1/3 Analyzing Files, 2/3 Renaming & Sorting Files and 3/3 Converting to HEIC/AVIF. Each stage shows completed items / total items, and the blue fill follows that ratio. When Review & Change Time Zone is off and no videos require photo anchors, still images use fast parallel Apple ImageIO analysis. Conversion counts eligible shots and is skipped when Convert Image is off.")
+            paragraph("Progress", "The three processing stages are 1/3 Analyzing Files, 2/3 Renaming & Sorting Files and 3/3 Converting to HEIC/AVIF. Each stage shows completed items / total items, and the blue fill follows that ratio. Concurrency is tuned automatically for your Mac's Apple Silicon chip, core count, and memory: fast ImageIO analysis runs when time-zone review is off, larger folders run parallel ExifTool batches, and HEIC and AVIF use separate worker limits suited to each encoder. Conversion counts eligible shots and is skipped when Convert Image is off.")
             paragraph("Read the completion window", "File Analysis shows the total supported files broken down by format and pairs, plus a count of ignored unsupported files when present. File Processing reports renamed and skipped filenames. Conversion reports converted and skipped shots.")
             paragraph("Environment & Safety Checks", "This separate section lists the bundled ExifTool version (when invoked) and preflight disk-space/write-access checks. Review warnings and errors before assuming every file was successfully processed.")
             paragraph("Open Output Folder", "Opens the working Location in Finder.")
@@ -333,7 +333,7 @@ private struct PhotomuriInformationView: View {
     @Environment(\.openWindow) private var openWindow
 
     private var versionText: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.3"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.4"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         return build.map { "Version \(short) (\($0))" } ?? "Version \(short)"
     }

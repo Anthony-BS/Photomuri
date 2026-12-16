@@ -21,6 +21,8 @@ struct WorkLogView: View {
     let sortIntoSubfolders: Bool
     let metadataEnabled: Bool
     let quality: String
+    let hardwareProfileSummary: String
+    let analysisTasks: Int
     let renameTasks: Int
     let conversionTasks: Int
     let restoreSession: WorkRestoreSession?
@@ -275,7 +277,7 @@ struct WorkLogView: View {
             "Started: \(startedAt.map { formatter.string(from: $0) } ?? "Not recorded")",
             "Finished: \(finishedAt.map { formatter.string(from: $0) } ?? "Not recorded")",
             "Location: \(workFolder?.path ?? "None")",
-            "Performance: Concurrent Rename/Metadata workers: \(renameTasks) / Concurrent Convert workers: \(conversionTasks)",
+            "Performance: \(hardwareProfileSummary) · Analysis: \(analysisTasks) / File & Metadata: \(renameTasks) / Convert (\(efficientFormat.displayName)): \(conversionTasks)",
             "Rename files: \(renameEnabled ? "On" : "Off") / Template: \(renameTemplate)",
             "Preserve originals: \(preserveOriginals ? "On" : "Off")",
             "Sort into subfolders by format: \(sortIntoSubfolders ? "On" : "Off")",

@@ -147,5 +147,58 @@ struct PerformanceOptimizationTests {
             check(xmpText.contains("+09:00"), "Sidecar XMP contains target offset")
             print("PASS: Sidecar-only MKV move + XMP write verified without redundant copy")
         }
+
+        // 4. Parallel Stage 1 ExifTool batching (4 workers vs 1 worker on 90 files)
+        do {
+            let folder = root.appendingPathComponent("parallel-exiftool")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for i in 0..<90 {
+                let min = i / 60
+                let sec = i % 60
+                let date = String(format: "2026:08:16 10:%02d:%02d", min, sec)
+                try makeImage(
+                    at: folder.appendingPathComponent(String(format: "shot_%03d.JPG", i)),
+                    type: "public.jpeg",
+                    date: date
+                )
+            }
+
+            let tSeq = ProcessInfo.processInfo.systemUptime
+            let seq = try StageOneAnalyzer(bundle: bundle).analyze(
+                folderURL: folder,
+                renameTemplate: "YYMMDD_hhmmss [original]",
+                sortIntoSubfolders: false,
+                captureSnapshot: true,
+                preferFastImageIO: false,
+                exifToolWorkerCount: 1
+            )
+            let seqDuration = ProcessInfo.processInfo.systemUptime - tSeq
+
+            var progressValues: [Int] = []
+            let tPar = ProcessInfo.processInfo.systemUptime
+            let par = try StageOneAnalyzer(bundle: bundle).analyze(
+                folderURL: folder,
+                renameTemplate: "YYMMDD_hhmmss [original]",
+                sortIntoSubfolders: false,
+                captureSnapshot: true,
+                preferFastImageIO: false,
+                exifToolWorkerCount: 4
+            ) { completed, total in
+                check(total == 90, "Expected total 90")
+                progressValues.append(completed)
+            }
+            let parDuration = ProcessInfo.processInfo.systemUptime - tPar
+
+            check(seq.mediaItems.count == 90 && par.mediaItems.count == 90, "Both analyzed 90 files")
+            check(seq.renamePlan.map { $0.destinationURL.lastPathComponent } == par.renamePlan.map { $0.destinationURL.lastPathComponent },
+                  "Parallel ExifTool batching must match sequential ExifTool 100%")
+            check(seq.timeZoneSummaries == par.timeZoneSummaries, "Time zone summaries must match")
+            check(par.exifToolVersion != nil, "ExifTool version reported")
+            check(progressValues.last == 90, "Progress reached 90/90")
+            for idx in 1..<progressValues.count {
+                check(progressValues[idx] >= progressValues[idx - 1], "Progress must be monotonic")
+            }
+            print(String(format: "PASS: Parallel Stage 1 ExifTool (90 files, 4 workers vs 1 worker) matched 100%% (4w %.3fs vs 1w %.3fs)", parDuration, seqDuration))
+        }
     }
 }

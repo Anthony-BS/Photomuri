@@ -1,7 +1,168 @@
 import Foundation
+import Darwin
+
+/// Hardware-aware automatic concurrency tuning for Apple Silicon Macs (Base, Pro, Max, Ultra).
+/// Reads only sandbox-safe sysctl hardware properties (chip brand, P-core count, total cores, RAM).
+nonisolated struct HardwarePerformanceProfile: Equatable, Sendable {
+    enum SiliconTier: String, Sendable {
+        case base = "Base"
+        case pro = "Pro"
+        case max = "Max"
+        case ultra = "Ultra"
+    }
+
+    let chipBrand: String
+    let tier: SiliconTier
+    let totalCores: Int
+    let performanceCores: Int
+    let physicalMemoryGB: Int
+
+    let fastImageIOAnalysisWorkers: Int
+    let exifToolAnalysisWorkers: Int
+    let fileProcessingWorkers: Int
+    let metadataWriteWorkers: Int
+    let heicConversionWorkers: Int
+    let avifConversionWorkers: Int
+
+    func conversionWorkers(for format: EfficientImageFormat) -> Int {
+        switch format {
+        case .heic: return heicConversionWorkers
+        case .avif: return avifConversionWorkers
+        }
+    }
+
+    var summaryDescription: String {
+        let chip = chipBrand.isEmpty ? "Apple Silicon (\(tier.rawValue))" : chipBrand
+        return "Auto (\(chip), \(totalCores) cores / \(performanceCores)P, \(physicalMemoryGB) GB RAM)"
+    }
+
+    static func detect() -> HardwarePerformanceProfile {
+        let totalCores = max(ProcessInfo.processInfo.activeProcessorCount, 1)
+        let chipBrand = sysctlString("machdep.cpu.brand_string") ?? ""
+        let perfCores = sysctlInt("hw.perflevel0.physicalcpu") ?? max(totalCores / 2, 1)
+        let memoryGB = max(Int(round(Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0)), 1)
+        return forHardware(
+            chipBrand: chipBrand,
+            totalCores: totalCores,
+            performanceCores: perfCores,
+            physicalMemoryGB: memoryGB
+        )
+    }
+
+    static func forHardware(
+        chipBrand: String,
+        totalCores: Int,
+        performanceCores: Int,
+        physicalMemoryGB: Int
+    ) -> HardwarePerformanceProfile {
+        let cores = max(totalCores, 1)
+        let pCores = min(max(performanceCores, 1), cores)
+        let ramGB = max(physicalMemoryGB, 1)
+
+        let lowered = chipBrand.lowercased()
+        let tier: SiliconTier
+        if lowered.contains("ultra") || pCores >= 16 {
+            tier = .ultra
+        } else if lowered.contains("max") || (pCores >= 10 && ramGB >= 32) {
+            tier = .max
+        } else if lowered.contains("pro") || pCores >= 6 {
+            tier = .pro
+        } else {
+            tier = .base
+        }
+
+        // Stage 1: Fast native ImageIO header reads (very low RAM, scales with cores)
+        let fastImageIO = min(max(cores, 4), 16)
+
+        // Stage 1: Parallel ExifTool batch readers (~25 MB per bundled Perl worker)
+        let rawExifRead: Int
+        switch tier {
+        case .base:  rawExifRead = min(max(pCores, 2), 4)
+        case .pro:   rawExifRead = min(max(pCores, 4), 6)
+        case .max:   rawExifRead = min(max(pCores, 4), 8)
+        case .ultra: rawExifRead = min(max(pCores, 6), 8)
+        }
+        let exifReadRamCap = ramGB <= 8 ? 2 : (ramGB <= 16 ? 4 : 8)
+        let exifToolAnalysis = min(min(rawExifRead, exifReadRamCap), cores)
+
+        // Stage 2: APFS file move/copy (bounded to avoid directory lock contention)
+        let fileProcessing = min(min(max(pCores, 4), 8), cores)
+
+        // Stage 2: ExifTool metadata writes (CPU + I/O + ~30 MB per worker)
+        let rawMetaWrite: Int
+        switch tier {
+        case .base:  rawMetaWrite = 4
+        case .pro:   rawMetaWrite = min(max(pCores, 4), 8)
+        case .max:   rawMetaWrite = min(max(pCores, 6), 10)
+        case .ultra: rawMetaWrite = min(max(pCores, 8), 12)
+        }
+        let metaWriteRamCap = ramGB <= 8 ? 4 : (ramGB <= 18 ? 6 : 12)
+        let metadataWrite = min(min(rawMetaWrite, metaWriteRamCap), cores)
+
+        // Stage 3: HEIC encoding (scales with Media Engine count; capped by RAM for high-MP buffers)
+        let rawHEIC: Int
+        switch tier {
+        case .base:  rawHEIC = ramGB >= 16 ? 6 : 4
+        case .pro:   rawHEIC = min(max(pCores, 6), 8)
+        case .max:   rawHEIC = min(max(pCores, 8), 12)
+        case .ultra: rawHEIC = min(max(pCores, 12), 16)
+        }
+        let heicRamCap: Int
+        if ramGB <= 8 {
+            heicRamCap = 4
+        } else if ramGB <= 18 {
+            heicRamCap = 6
+        } else if ramGB <= 36 {
+            heicRamCap = 10
+        } else {
+            heicRamCap = 16
+        }
+        let heicWorkers = min(min(rawHEIC, heicRamCap), cores)
+
+        // Stage 3: AVIF encoding (Apple's internal encoder is already multi-threaded per image;
+        // keeping concurrency low prevents CPU thread oversubscription and improves throughput)
+        let rawAVIF: Int
+        switch tier {
+        case .base:  rawAVIF = (cores <= 6 || ramGB <= 8) ? 1 : 2
+        case .pro:   rawAVIF = 2
+        case .max:   rawAVIF = 3
+        case .ultra: rawAVIF = 4
+        }
+        let avifWorkers = min(rawAVIF, cores)
+
+        return HardwarePerformanceProfile(
+            chipBrand: chipBrand,
+            tier: tier,
+            totalCores: cores,
+            performanceCores: pCores,
+            physicalMemoryGB: ramGB,
+            fastImageIOAnalysisWorkers: min(fastImageIO, cores),
+            exifToolAnalysisWorkers: max(exifToolAnalysis, 1),
+            fileProcessingWorkers: max(fileProcessing, 1),
+            metadataWriteWorkers: max(metadataWrite, 1),
+            heicConversionWorkers: max(heicWorkers, 1),
+            avifConversionWorkers: max(avifWorkers, 1)
+        )
+    }
+
+    private static func sysctlString(_ name: String) -> String? {
+        var size: Int = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
+        return String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func sysctlInt(_ name: String) -> Int? {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname(name, &value, &size, nil, 0) == 0, value > 0 else { return nil }
+        return Int(value)
+    }
+}
 
 /// Concurrent file tasks, not CPU affinity or reserved cores.
-enum WorkerConcurrency {
+nonisolated enum WorkerConcurrency {
     static let defaultCount = 4
 
     static func limit(_ requested: Int,

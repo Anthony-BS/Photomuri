@@ -16,7 +16,7 @@ The app is free to use. If it makes your day easier, voluntary donations help su
 - macOS 15.0 or later.
 - Xcode 27 for the current source project. Older Xcode versions have not been verified.
 
-Current app version: **1.0.3, build 8**.
+Current app version: **1.0.4, build 9**.
 
 ## Features
 
@@ -27,7 +27,7 @@ Current app version: **1.0.3, build 8**.
 - **Metadata updates:** optionally update supported photo (including `JPG`, `HEIC`/`HEIF`/`HIF`, `AVIF`, `PNG`, `TIFF`, `WebP`, `GIF`, `JXL`), RAW, and video metadata to match a selected time zone. Formats without embedded-write support (`BMP`, `MKV`, `AVI`, `SRF`, etc.) use XMP sidecars.
 - **Convert Image:** create separate `HEIC` or `AVIF` files inside a `HEIC` or `AVIF` subfolder of the working folder (even when **Sort into Subfolders by Format** is off). Includes a **Convert only JPEG** option (on by default); turn it off to convert all supported still image formats. Converted files automatically match their filesystem creation and modification dates to the EXIF capture time (including time-zone overrides when enabled, or the source file date when EXIF is absent). Shots already in the target format, RAW-only shots, and videos are skipped. Conversion does not replace your source images.
 - **Preserve Originals:** leave source media unchanged in the working folder and process copies instead.
-- **Performance:** independently set Rename/Metadata and Convert workers using text fields or up/down arrows. Each defaults to 4 and is limited to 1 through the active CPU count. When time-zone review is off and no videos require photo anchors, still images use fast parallel native Apple ImageIO analysis.
+- **Automatic Apple Silicon performance tuning:** Photomuri automatically detects your Mac's Apple Silicon tier (Base, Pro, Max, Ultra), performance core count, and memory to choose optimal concurrency per stage—parallel native Apple ImageIO analysis (when time-zone review is off), parallel ExifTool batches for larger folders, bounded APFS file/metadata workers, and separate HEIC vs AVIF worker counts so multi-engine Pro/Max/Ultra Macs scale cleanly without oversubscribing CPU threads or RAM.
 - **Presets:** save reusable settings (including **Convert only JPEG** and **Sort into Subfolders by Format**) while keeping your last-used configuration between launches.
 - **Conveniences:** folder drag and drop, throttled file-count progress, a completion summary with unsupported-file reporting, result-folder opening, a one-click **Restore** button in the completion window (to inspect results first and revert to the pre-task state before clicking **Done**), and detailed log export.
 - **Finder service:** the bundled “Organize with Photomuri” service sets the selected folder as Location. You still click Start in the app.
@@ -45,7 +45,7 @@ The current downloadable build is **ad-hoc signed, not Developer ID signed or no
 1. Choose a folder with **Choose...**, or drop a folder onto the app.
 2. Select your renaming, conversion and metadata options.
 3. Enable **Preserve Originals** when you want the original media left unchanged.
-4. Set worker counts if needed, then click **Start**.
+4. Click **Start**.
 5. If time-zone review is enabled, inspect the recorded times and confirm your choice before processing.
 6. Review the completion summary, open the output folder or save the detailed log.
 
@@ -53,7 +53,7 @@ The current downloadable build is **ad-hoc signed, not Developer ID signed or no
 
 ### Defaults
 
-The Default preset enables renaming, **Convert Image** (`HEIC`, **Convert only JPEG** on, quality 85), time-zone review, time-zone metadata updates, and **Sort into Subfolders by Format**. It uses the template below and 4/4 workers. **Preserve Originals** is off. Metadata updates apply when a different time zone is chosen. A new installation has no selected work folder; returning users keep their own settings and presets.
+The Default preset enables renaming, **Convert Image** (`HEIC`, **Convert only JPEG** on, quality 85), time-zone review, time-zone metadata updates, and **Sort into Subfolders by Format**. It uses the template below. **Preserve Originals** is off. Metadata updates apply when a different time zone is chosen. A new installation has no selected work folder; returning users keep their own settings and presets.
 
 ### Filename templates
 
@@ -78,7 +78,7 @@ YYMMDD_hhmmss [original]_[s5]_"abc"
 
 Quality is an encoder setting, not a percentage of original file size or a measured percentage of visual fidelity. HEIC and AVIF may produce different results at the same number. High quality can still reveal differences when viewed closely, and a smaller output is not guaranteed for every image.
 
-Worker counts limit concurrent files; they do not reserve or pin CPU cores. Increasing them can use more memory and may not improve speed, especially during metadata writing. Compare Rename/Metadata and Convert separately using the same files and options. The detailed log records the worker counts used for each run.
+Concurrency is tuned automatically for your Mac's chip, core count, and memory—using separate limits for analysis, file/metadata processing, HEIC conversion, and AVIF conversion. The detailed log records the detected hardware profile and worker counts used for each run.
 
 ## Build from source
 
@@ -95,7 +95,7 @@ xcodebuild -project "Photomuri.xcodeproj" -scheme Photomuri \
   -derivedDataPath /tmp/PhotomuriBuild CODE_SIGNING_ALLOWED=NO build
 ```
 
-This is a development build, not a signed/notarized distribution package. Bundled ExifTool resources are already included; you do not need to install ExifTool separately. The app invokes macOS's `/usr/bin/perl` with the bundled library.
+This is a development build, not a signed/notarized distribution package. Bundled ExifTool resources and the standalone arm64 Perl runtime (`Helpers/photomuri-perl`, `Resources/Perl/`) are already included; you do not need to install ExifTool or rely on macOS `/usr/bin/perl`.
 
 `Tests/` contains standalone Swift test programs, not an XCTest target. See [TESTING.md](TESTING.md) for commands and safety notes.
 
