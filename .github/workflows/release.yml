@@ -96,6 +96,12 @@ jobs:
             Tests/StabilityFixesTests.swift -o /tmp/PhotomuriTests/stability
           /tmp/PhotomuriTests/stability "$APP_PATH" Resources/TimeZoneCities.json
 
+          swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
+            Core/RenameTemplateParser.swift Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift \
+            Tests/BundledPerlTests.swift -o /tmp/PhotomuriTests/bundled_perl
+          PHOTOMURI_PERL_EXECUTABLE="$PWD/Helpers/photomuri-perl" \
+            /tmp/PhotomuriTests/bundled_perl "$APP_PATH"
+
       - name: Package ZIP and SHA-256 checksum
         id: package
         run: |

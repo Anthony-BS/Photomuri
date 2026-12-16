@@ -32,7 +32,7 @@ Current app version: **1.0.3, build 8**.
 - **Conveniences:** folder drag and drop, throttled file-count progress, a completion summary with unsupported-file reporting, result-folder opening, a one-click **Restore** button in the completion window (to inspect results first and revert to the pre-task state before clicking **Done**), and detailed log export.
 - **Finder service:** the bundled “Organize with Photomuri” service sets the selected folder as Location. You still click Start in the app.
 
-Media processing works offline. Photomuri uses bundled ExifTool for metadata and Apple ImageIO for image conversion. It does not upload your media; website and donation links open external sites only when you choose them.
+Media processing works offline. Photomuri uses bundled ExifTool powered by a self-contained arm64 Perl 5.40.2 runtime (no dependency on macOS `/usr/bin/perl`) for metadata and Apple ImageIO for image conversion. It does not upload your media; website and donation links open external sites only when you choose them.
 
 ## Get the app
 

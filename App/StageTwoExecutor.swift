@@ -893,8 +893,8 @@ struct StageTwoExecutor {
         state: WorkState, metadata: Bool, cancellationToken: WorkCancellationToken?,
         body: @escaping (Int, ExifToolSession?, FileManager, () -> Bool) throws -> Void
     ) throws {
-        let toolURL = ExifToolBundleLocator.locate(in: bundle, fileManager: fileManager)?.executableURL
-        if metadata && toolURL == nil { throw StageTwoExecutorError.exifToolUnavailable }
+        let exifTool = ExifToolBundleLocator.locate(in: bundle, fileManager: fileManager)
+        if metadata && exifTool == nil { throw StageTwoExecutorError.exifToolUnavailable }
         let group = DispatchGroup()
         let queue = DispatchQueue(label: "com.byastra.photomuri.file-workers", qos: .userInitiated, attributes: .concurrent)
         for _ in 0..<workerCount {
@@ -902,7 +902,11 @@ struct StageTwoExecutor {
             queue.async {
                 defer { group.leave() }
                 let manager = FileManager()
-                let session = metadata ? ExifToolSession(toolURL: toolURL!) : nil
+                let session = metadata ? ExifToolSession(
+                    toolURL: exifTool!.executableURL,
+                    executableURL: exifTool!.perlExecutableURL,
+                    perlLibraryURL: exifTool!.perlLibraryURL
+                ) : nil
                 defer { session?.close() }
                 let cancelled = { state.stop.isCancelled || cancellationToken?.isCancelled == true }
                 while let index = state.claim(cancelled: cancelled()) {
@@ -1124,6 +1128,7 @@ struct StageTwoExecutor {
 final class ExifToolSession {
     private let toolURL: URL
     private let executableURL: URL
+    private let perlLibraryURL: URL?
     private let timeout: TimeInterval
     private var process: Process?
     private var handles: [FileHandle] = []
@@ -1134,10 +1139,12 @@ final class ExifToolSession {
     private let identity = UUID().uuidString
 
     init(toolURL: URL, timeout: TimeInterval = 600,
-         executableURL: URL = URL(fileURLWithPath: "/usr/bin/perl")) {
+         executableURL: URL = URL(fileURLWithPath: "/usr/bin/perl"),
+         perlLibraryURL: URL? = nil) {
         self.toolURL = toolURL
         self.timeout = timeout
         self.executableURL = executableURL
+        self.perlLibraryURL = perlLibraryURL
     }
     deinit { close() }
 
@@ -1152,8 +1159,10 @@ final class ExifToolSession {
         errors = stderrPipe.fileHandleForReading
         child.executableURL = executableURL
         child.arguments = [toolURL.path, "-stay_open", "True", "-@", "-"]
+        let exifLibPath = toolURL.deletingLastPathComponent().appendingPathComponent("lib").path
+        let perl5Lib = perlLibraryURL.map { "\(exifLibPath):\($0.path)" } ?? exifLibPath
         child.environment = ProcessInfo.processInfo.environment.merging(
-            ["PERL5LIB": toolURL.deletingLastPathComponent().appendingPathComponent("lib").path]) { _, bundled in bundled }
+            ["PERL5LIB": perl5Lib, "PERL_BADLANG": "0"]) { _, bundled in bundled }
         child.standardInput = stdinPipe
         child.standardOutput = stdoutPipe
         child.standardError = stderrPipe
@@ -1185,6 +1194,7 @@ final class ExifToolSession {
                     let result = try withoutActuallyEscaping(cancelled) { cancellation in try ExifToolProcessRunner.run(
                         arguments: [toolURL.path] + arguments,
                         libraryURL: toolURL.deletingLastPathComponent().appendingPathComponent("lib"),
+                        perlLibraryURL: perlLibraryURL,
                         stage: stage, filenames: filenames, executableURL: executableURL,
                         cancelled: cancellation, timeout: timeout) }
                     if cancelled() { throw WorkCancellationError.cancelled }
@@ -1323,7 +1333,7 @@ enum ExifToolProcessRunner {
         func get() throws -> Data { lock.lock(); defer { lock.unlock() }; return try value!.get() }
     }
 
-    static func run(arguments: [String], libraryURL: URL, stage: String,
+    static func run(arguments: [String], libraryURL: URL, perlLibraryURL: URL? = nil, stage: String,
                     filenames: [String], executableURL: URL = URL(fileURLWithPath: "/usr/bin/perl"),
                     stderrLineHandler: ((String) -> Void)? = nil,
                     cancelled: (() -> Bool)? = nil, timeout: TimeInterval? = nil) throws
@@ -1336,8 +1346,9 @@ enum ExifToolProcessRunner {
             defer { for handle in handles { try? handle.close() } }
             process.executableURL = executableURL
             process.arguments = arguments
+            let perl5Lib = perlLibraryURL.map { "\(libraryURL.path):\($0.path)" } ?? libraryURL.path
             process.environment = ProcessInfo.processInfo.environment.merging(
-                ["PERL5LIB": libraryURL.path]) { _, bundled in bundled }
+                ["PERL5LIB": perl5Lib, "PERL_BADLANG": "0"]) { _, bundled in bundled }
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = outputPipe
             process.standardError = errorPipe

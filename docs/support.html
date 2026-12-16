@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Photomuri — Support</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --surface: #f5f5f7;
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --accent: #0071e3;
+      --border: #d2d2d7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161618;
+        --surface: #222225;
+        --text: #f5f5f7;
+        --muted: #a1a1a6;
+        --accent: #2997ff;
+        --border: #38383d;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 48px 24px 72px;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 20px;
+      margin-bottom: 32px;
+    }
+    h1 { font-size: 2rem; margin: 0 0 8px; letter-spacing: -0.02em; }
+    h2 { font-size: 1.25rem; margin: 28px 0 10px; }
+    .meta { color: var(--muted); font-size: 0.92rem; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 16px 0;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ul { padding-left: 20px; }
+    li { margin: 6px 0; }
+    hr { border: 0; border-top: 1px solid var(--border); margin: 44px 0; }
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Photomuri Support</h1>
+      <div class="meta">Native macOS Photo &amp; Video Organizer · Apple Silicon (macOS 15.0+)</div>
+    </header>
+
+    <section lang="en">
+      <h2>Contact &amp; Bug Reports</h2>
+      <div class="card">
+        <p style="margin-top:0;">Need help, found a bug, or want to request a feature?</p>
+        <ul style="margin-bottom:0;">
+          <li><strong>Email:</strong> <a href="mailto:lagozzang@me.com">lagozzang@me.com</a></li>
+          <li><strong>GitHub Issues:</strong> <a href="https://github.com/Anthony-BS/Photomuri/issues">github.com/Anthony-BS/Photomuri/issues</a></li>
+        </ul>
+      </div>
+
+      <h2>Frequently Asked Questions</h2>
+      <div class="card">
+        <strong>How do I undo a task if I don't like the result?</strong>
+        <p style="margin-bottom:0;">When a task completes, click <em>Open Output Folder</em> to inspect the files first. If you want to revert, click <em>Restore</em> in the completion window before clicking <em>Done</em> to return all files to their pre-task state.</p>
+      </div>
+      <div class="card">
+        <strong>Are my original photos modified or deleted?</strong>
+        <p style="margin-bottom:0;">Turn on <em>Preserve Originals</em> to leave source files untouched and process copies instead. Even with it off, HEIC/AVIF conversion always saves separate files into a <code>HEIC</code> or <code>AVIF</code> subfolder without replacing originals.</p>
+      </div>
+      <div class="card">
+        <strong>What formats are supported?</strong>
+        <p style="margin-bottom:0;">Still images (JPG, HEIC/HEIF/HIF, AVIF, PNG, TIFF, WebP, GIF, JXL, BMP), common RAW formats (NEF, ARW, CR2, CR3, DNG, RAF, RW2, ORF, PEF, etc.), and videos (MOV, MP4, M4V, MKV, AVI, MTS, M2TS, WEBM).</p>
+      </div>
+      <div class="card">
+        <strong>Does Photomuri require an internet connection?</strong>
+        <p style="margin-bottom:0;">No. All file analysis, time-zone city lookup, metadata updates, and HEIC/AVIF conversions run 100% offline on your Mac.</p>
+      </div>
+    </section>
+
+    <hr>
+
+    <section lang="ko">
+      <h1>Photomuri 고객 지원</h1>
+
+      <h2>문의 및 버그 제보</h2>
+      <div class="card">
+        <p style="margin-top:0;">사용 중 불편한 점이나 오류 제보, 기능 제안은 아래 경로로 연락해 주세요.</p>
+        <ul style="margin-bottom:0;">
+          <li><strong>이메일:</strong> <a href="mailto:lagozzang@me.com">lagozzang@me.com</a></li>
+          <li><strong>GitHub 이슈:</strong> <a href="https://github.com/Anthony-BS/Photomuri/issues">github.com/Anthony-BS/Photomuri/issues</a></li>
+        </ul>
+      </div>
+
+      <h2>자주 묻는 질문 (FAQ)</h2>
+      <div class="card">
+        <strong>작업 완료 후 이전 상태로 되돌릴 수 있나요?</strong>
+        <p style="margin-bottom:0;">작업 완료 팝업에서 먼저 <em>Open Output Folder</em>로 결과를 확인한 뒤, 마음에 들지 않으면 <em>Done</em>을 누르기 전에 <em>Restore</em> 버튼을 클릭해 작업 전 상태로 즉시 복구할 수 있습니다.</p>
+      </div>
+      <div class="card">
+        <strong>원본 사진이 삭제되거나 덮어씌워지나요?</strong>
+        <p style="margin-bottom:0;"><em>Preserve Originals</em>를 켜면 원본 파일을 그대로 두고 복사본으로만 작업합니다. 꺼져 있을 때도 HEIC/AVIF 변환본은 원본을 대체하지 않고 별도 <code>HEIC</code> / <code>AVIF</code> 하위 폴더에 생성됩니다.</p>
+      </div>
+      <div class="card">
+        <strong>어떤 파일 포맷을 지원하나요?</strong>
+        <p style="margin-bottom:0;">스틸 이미지(JPG, HEIC/HEIF/HIF, AVIF, PNG, TIFF, WebP, GIF, JXL, BMP), 주요 카메라 RAW(NEF, ARW, CR2, CR3, DNG, RAF, RW2, ORF, PEF 등), 동영상(MOV, MP4, M4V, MKV, AVI, MTS, M2TS, WEBM)을 지원합니다.</p>
+      </div>
+      <div class="card">
+        <strong>인터넷 연결이 필요한가요?</strong>
+        <p style="margin-bottom:0;">아니요. 사진·동영상 분석, 시간대 도시 검색, 메타데이터 수정, HEIC/AVIF 변환까지 모든 작업이 사용자의 Mac에서 100% 오프라인으로 동작합니다.</p>
+      </div>
+    </section>
+
+    <footer>
+      Copyright © 2026 Bosung Kim (BYAstra). · <a href="privacy.html">Privacy Policy</a>
+    </footer>
+  </main>
+</body>
+</html>

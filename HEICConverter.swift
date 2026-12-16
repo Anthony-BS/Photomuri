@@ -224,7 +224,13 @@ struct HEICConverter {
                 let worker = HEICConverter(fileManager: FileManager(), bundle: bundle, workerCount: 1)
                 // A session must never be shared by concurrent AVIF writers.
                 let rotationSession = format == .avif
-                    ? ExifToolBundleLocator.locate(in: bundle).map { ExifToolSession(toolURL: $0.executableURL) }
+                    ? ExifToolBundleLocator.locate(in: bundle).map {
+                        ExifToolSession(
+                            toolURL: $0.executableURL,
+                            executableURL: $0.perlExecutableURL,
+                            perlLibraryURL: $0.perlLibraryURL
+                        )
+                    }
                     : nil
                 defer { rotationSession?.close() }
                 let cancelled = { state.stop.isCancelled || cancellationToken?.isCancelled == true }

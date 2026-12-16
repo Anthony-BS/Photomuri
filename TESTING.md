@@ -64,10 +64,17 @@ swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
 swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
   Core/RenameTemplateParser.swift Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift \
   HEICConverter.swift Tests/WorkRestoreTests.swift -o /tmp/PhotomuriTests/restore
-/tmp/PhotomuriTests/restore /tmp/PhotomuriBuild/Build/Products/Debug/Photomuri.app
+PHOTOMURI_PERL_EXECUTABLE="$PWD/Helpers/photomuri-perl" \
+  /tmp/PhotomuriTests/restore /tmp/PhotomuriBuild/Build/Products/Debug/Photomuri.app
+
+swiftc -Onone Models/MediaModels.swift Core/CaptureTimeZonePolicy.swift \
+  Core/RenameTemplateParser.swift Core/StageOneAnalyzer.swift App/StageTwoExecutor.swift \
+  Tests/BundledPerlTests.swift -o /tmp/PhotomuriTests/bundled_perl
+PHOTOMURI_PERL_EXECUTABLE="$PWD/Helpers/photomuri-perl" \
+  /tmp/PhotomuriTests/bundled_perl /tmp/PhotomuriBuild/Build/Products/Debug/Photomuri.app
 ```
 
-These verify mixed JPG/HEIC/PNG/TIFF/AVIF handling, **Sort into Subfolders by Format** × **Preserve Originals** combinations, **Convert Image** with **Convert only JPEG** on/off, EXIF capture timestamp syncing, post-task **Restore** (undo & temporary backup cleanup), DST spring-forward wall-clock parsing, `hasDatePrefix` heuristics, forbidden template characters, Stage 1 live cancellation, fast parallel ImageIO analysis, Stage 2 direct moves, and sidecar-only video moves.
+These verify mixed JPG/HEIC/PNG/TIFF/AVIF handling, **Sort into Subfolders by Format** × **Preserve Originals** combinations, **Convert Image** with **Convert only JPEG** on/off, EXIF capture timestamp syncing, post-task **Restore** (undo & temporary backup cleanup), bundled standalone arm64 Perl 5.40.2 + ExifTool isolation, DST spring-forward wall-clock parsing, `hasDatePrefix` heuristics, forbidden template characters, Stage 1 live cancellation, fast parallel ImageIO analysis, Stage 2 direct moves, and sidecar-only video moves.
 
 ## Additional diagnostics
 

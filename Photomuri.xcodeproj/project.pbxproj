@@ -27,7 +27,23 @@
 		BFA202610200000000000001 /* WorkLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610200000000000002 /* WorkLogView.swift */; };
 		BFA202610200000000000003 /* TimeZoneReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610200000000000004 /* TimeZoneReviewView.swift */; };
 		BFA202610200000000000005 /* HeaderBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA202610200000000000006 /* HeaderBackgroundView.swift */; };
+		BFA202610300000000000001 /* Perl in Resources */ = {isa = PBXBuildFile; fileRef = BFA202610300000000000002 /* Perl */; };
+		BFA202610300000000000003 /* photomuri-perl in Embed Perl Helper */ = {isa = PBXBuildFile; fileRef = BFA202610300000000000004 /* photomuri-perl */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		BFA202610300000000000005 /* Embed Perl Helper */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				BFA202610300000000000003 /* photomuri-perl in Embed Perl Helper */,
+			);
+			name = "Embed Perl Helper";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		92B21070306B5BCF00514039 /* PhotomuriApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotomuriApp.swift; sourceTree = "<group>"; };
@@ -51,6 +67,8 @@
 		BFA202610200000000000002 /* WorkLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkLogView.swift; sourceTree = "<group>"; };
 		BFA202610200000000000004 /* TimeZoneReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeZoneReviewView.swift; sourceTree = "<group>"; };
 		BFA202610200000000000006 /* HeaderBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeaderBackgroundView.swift; sourceTree = "<group>"; };
+		BFA202610300000000000002 /* Perl */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Perl; sourceTree = "<group>"; };
+		BFA202610300000000000004 /* photomuri-perl */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = "photomuri-perl"; path = "Helpers/photomuri-perl"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -70,6 +88,7 @@
 				92B21080306B5CF900514039 /* HEIC */,
 				92B21081306B5CFD00514039 /* Models */,
 				92B21082306B5D0300514039 /* Resources */,
+				BFA202610300000000000004 /* photomuri-perl */,
 				92B21074306B5BD000514039 /* Assets.xcassets */,
 				92B2108E306B709B00514039 /* Photomuri.app */,
 			);
@@ -123,6 +142,7 @@
 			isa = PBXGroup;
 			children = (
 				92B21286306B7A2700514039 /* ExifTool */,
+				BFA202610300000000000002 /* Perl */,
 				BFA202610120000000000006 /* TimeZoneCities.json */,
 				BFA202610120000000000008 /* GeoNames-NOTICE.txt */,
 			);
@@ -139,6 +159,8 @@
 				92B21069306B5BCF00514039 /* Sources */,
 				92B2106A306B5BCF00514039 /* Frameworks */,
 				92B2106B306B5BCF00514039 /* Resources */,
+				BFA202610300000000000005 /* Embed Perl Helper */,
+				BFA202610300000000000006 /* Sign Bundled Perl Helper */,
 			);
 			buildRules = (
 			);
@@ -187,11 +209,36 @@
 			files = (
 				92B21075306B5BD000514039 /* Assets.xcassets in Resources */,
 				92B21287306B7A2700514039 /* ExifTool in Resources */,
+				BFA202610300000000000001 /* Perl in Resources */,
 				BFA202610120000000000005 /* TimeZoneCities.json in Resources */,
 				BFA202610120000000000007 /* GeoNames-NOTICE.txt in Resources */,
 			);
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		BFA202610300000000000006 /* Sign Bundled Perl Helper */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/PhotomuriPerl.entitlements",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/photomuri-perl",
+			);
+			name = "Sign Bundled Perl Helper";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/photomuri-perl.signed",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nHELPER=\"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/photomuri-perl\"\nENTITLEMENTS=\"${SRCROOT}/PhotomuriPerl.entitlements\"\nSIGN_ID=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\nif [ -z \"$SIGN_ID\" ] || [ \"$SIGN_ID\" = \"-\" ]; then\n  SIGN_ID=\"-\"\n  TS_FLAG=\"--timestamp=none\"\nelse\n  TS_FLAG=\"--timestamp\"\nfi\n/usr/bin/codesign --force --sign \"$SIGN_ID\" --options runtime \"$TS_FLAG\" --entitlements \"$ENTITLEMENTS\" \"$HELPER\"\ntouch \"${DERIVED_FILE_DIR}/photomuri-perl.signed\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		92B21069306B5BCF00514039 /* Sources */ = {
@@ -367,13 +414,13 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 BYAstra.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Bosung Kim (BYAstra).";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.byastra.Media-Organizer";
+				PRODUCT_BUNDLE_IDENTIFIER = com.byastra.photomuri;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -413,13 +460,13 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 BYAstra.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Bosung Kim (BYAstra).";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.byastra.Media-Organizer";
+				PRODUCT_BUNDLE_IDENTIFIER = com.byastra.photomuri;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;

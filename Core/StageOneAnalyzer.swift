@@ -655,6 +655,8 @@ struct StageOneAnalyzer {
         }
         let executableURL = exifTool.executableURL
         let libraryURL = exifTool.libraryURL
+        let perlExecutableURL = exifTool.perlExecutableURL
+        let perlLibraryURL = exifTool.perlLibraryURL
 
         var metadataRecords: [[String: Any]] = []
         var warnings: [MetadataReadWarning] = []
@@ -664,6 +666,8 @@ struct StageOneAnalyzer {
             version = try exifToolVersion(
                 executableURL: executableURL,
                 libraryURL: libraryURL,
+                perlExecutableURL: perlExecutableURL,
+                perlLibraryURL: perlLibraryURL,
                 cancellationToken: cancellationToken
             )
         } catch {
@@ -715,7 +719,9 @@ struct StageOneAnalyzer {
             ] + batch.map(\.path)
             do {
                 let result = try ExifToolProcessRunner.run(arguments: arguments, libraryURL: libraryURL,
+                    perlLibraryURL: perlLibraryURL,
                     stage: "1/3 metadata analysis", filenames: batch.map(\.lastPathComponent),
+                    executableURL: perlExecutableURL,
                     stderrLineHandler: { line in
                         guard let started = Self.exifToolProgressIndex(in: line, batchTotal: batch.count) else { return }
                         // ExifTool reports just before opening the next file.
@@ -1705,10 +1711,14 @@ struct StageOneAnalyzer {
     private func exifToolVersion(
         executableURL: URL,
         libraryURL: URL,
+        perlExecutableURL: URL,
+        perlLibraryURL: URL?,
         cancellationToken: WorkCancellationToken?
     ) throws -> String? {
         let result = try ExifToolProcessRunner.run(arguments: [executableURL.path, "-ver"],
-            libraryURL: libraryURL, stage: "1/3 ExifTool version query", filenames: [executableURL.lastPathComponent],
+            libraryURL: libraryURL, perlLibraryURL: perlLibraryURL,
+            stage: "1/3 ExifTool version query", filenames: [executableURL.lastPathComponent],
+            executableURL: perlExecutableURL,
             cancelled: cancellationToken.map { token in { token.isCancelled } },
             timeout: 30)
         guard result.status == 0 else {

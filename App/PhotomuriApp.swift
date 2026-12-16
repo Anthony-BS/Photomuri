@@ -29,10 +29,10 @@ struct PhotomuriApp: App {
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
 
-        Window("About ExifTool", id: "exiftool-information") {
-            ExifToolInformationView()
+        Window("Open Source & Third-Party Notices", id: "open-source-notices") {
+            OpenSourceNoticesView()
         }
-        .defaultSize(width: 620, height: 560)
+        .defaultSize(width: 640, height: 600)
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
     }
@@ -103,8 +103,13 @@ private struct PhotomuriHelpCommands: Commands {
                 openWindow(id: "photomuri-help")
             }
             .keyboardShortcut("?", modifiers: .command)
-            Button("BYAstra Website") {
-                if let url = URL(string: "https://byastra.netlify.app") {
+            Button("Photomuri Support") {
+                if let url = URL(string: "https://anthony-bs.github.io/Photomuri/support.html") {
+                    openURL(url)
+                }
+            }
+            Button("Privacy Policy") {
+                if let url = URL(string: "https://anthony-bs.github.io/Photomuri/privacy.html") {
                     openURL(url)
                 }
             }
@@ -254,7 +259,7 @@ private struct PhotomuriManualView: View {
             paragraph("Supported input files", "Photomuri scans still images (JPG/JPEG/JPE, HEIC/HEIF/HIF, AVIF, PNG, TIF/TIFF, WebP, GIF, JXL, BMP), common RAW extensions (including NEF, ARW, CR2, CR3, DNG, RAF, RW2 and more), and video containers (MOV, MP4, M4V, AVI, MKV, MTS, M2TS, WEBM). Recognizing a file extension does not guarantee every camera tag is writable; unsupported files are ignored and reported in the summary.")
             paragraph("Filename conflicts", "Photomuri will not silently overwrite an existing destination. Check the report, change the template or use a fresh working folder with a few test copies. When Preserve Originals is on and Sort into Subfolders by Format is off, metadata updates on files whose filename does not change are blocked to protect the original file.")
             paragraph("Folder access or disk space", "Select the folder again using Choose… to refresh access. Confirm that it is writable and that sufficient space exists for copies and conversion outputs. Cloud files must be available locally; online-only placeholders may fail to read.")
-            paragraph("RAW metadata warnings", "Metadata support comes from the bundled ExifTool, not Apple's ability to develop that RAW image. A new camera may need a newer ExifTool in a future app update. Check About Photomuri → About ExifTool for the bundled version and official website. Do not assume a file-date fallback is the true capture time.")
+            paragraph("RAW metadata warnings", "Metadata support comes from the bundled ExifTool and standalone Perl runtime, not Apple's ability to develop that RAW image. A new camera may need a newer ExifTool in a future app update. Check About Photomuri → Open Source Notices… for the bundled versions and official websites. Do not assume a file-date fallback is the true capture time.")
             paragraph("Conversion unavailable or rotated display", "Check that the shot contains an eligible still image (and turn off Convert only JPEG if converting non-JPEG formats like PNG, TIFF, WebP or HEIC→AVIF) and that the selected encoder is available on your Mac. Try HEIC if AVIF cannot be encoded, and verify orientation in another viewer. Shots already in the target format, RAW-only files and videos are skipped.")
             paragraph("Unexpected capture time", "Compare recorded offsets and the detailed log. File creation time, embedded capture time and an already-renamed filename can disagree after previous edits. Choose the intended region on test copies first; do not assume every mixed-region file needs the same correction.")
         }
@@ -327,8 +332,10 @@ private struct PhotomuriInformationView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
 
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
+    private var versionText: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.3"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        return build.map { "Version \(short) (\($0))" } ?? "Version \(short)"
     }
 
     var body: some View {
@@ -344,37 +351,38 @@ private struct PhotomuriInformationView: View {
                     Text("Photomuri")
                         .font(.largeTitle)
                         .fontWeight(.semibold)
-                    Text("Version \(version)")
+                    Text(versionText)
                         .foregroundStyle(.secondary)
-                    Text("Developed by BYAstra")
+                    Text("Copyright © 2026 Bosung Kim (BYAstra).")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Text("Organize photos and videos on your Mac.")
+            Text("Organize photos and videos offline on your Mac.")
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 14) {
                 feature("Rename & Sort", systemImage: "folder",
                         detail: "Rename photos, RAW files and videos using capture times and custom templates, and optionally sort them into folders by format.")
                 feature("Convert Image (HEIC & AVIF)", systemImage: "photo",
-                        detail: "Create high-efficiency HEIC or AVIF copies from JPEG or all supported still image formats with adjustable quality.")
+                        detail: "Create high-efficiency HEIC or AVIF copies from JPEG or all supported still image formats while preserving EXIF capture timestamps.")
                 feature("Capture Time Zones", systemImage: "globe",
                         detail: "Review recorded time zones, choose a different region, and optionally update metadata to match.")
-                feature("Preserve Originals", systemImage: "externaldrive.badge.checkmark",
-                        detail: "Keep source media unchanged while processing copies.")
+                feature("Preserve Originals & Restore", systemImage: "arrow.uturn.backward.circle",
+                        detail: "Keep source media unchanged with copies, or inspect results and restore to the pre-task state from the completion window.")
             }
 
             Divider()
 
-            Text("File processing works offline. Photomuri includes ExifTool for metadata and uses Apple ImageIO for image conversion.")
+            Text("All media processing runs 100% offline on your Mac. Photomuri bundles ExifTool, a standalone Perl runtime, and GeoNames city data, and uses Apple ImageIO for image conversion.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                Button("About ExifTool…") {
-                    openWindow(id: "exiftool-information")
+                Button("Open Source Notices…") {
+                    openWindow(id: "open-source-notices")
                 }
                 Spacer()
                 Button("Close") { dismiss() }
@@ -382,7 +390,7 @@ private struct PhotomuriInformationView: View {
             }
         }
         .padding(28)
-        .frame(width: 500)
+        .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -403,114 +411,152 @@ private struct PhotomuriInformationView: View {
     }
 }
 
-private struct ExifToolInformationView: View {
-    @State private var version = "Checking…"
+private struct OpenSourceNoticesView: View {
+    @State private var exifToolVersion = "Checking…"
 
     var body: some View {
         ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(systemName: "info.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.text.fill")
+                        .font(.title)
+                        .foregroundStyle(.blue)
 
-                VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Open Source & Third-Party Notices")
+                            .font(.title2)
+                            .fontWeight(.semibold)
+                        Text("Software and data bundled with Photomuri")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Label {
+                    Text(
+                        "Thank you to the developers and contributors of ExifTool, Perl, and GeoNames for making their software and data available under permissive licenses."
+                    )
+                } icon: {
+                    Image(systemName: "heart.fill")
+                        .foregroundStyle(.pink)
+                }
+                .font(.callout)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+
+                // 1. ExifTool
+                VStack(alignment: .leading, spacing: 10) {
                     Text("ExifTool")
-                        .font(.title2)
-                        .fontWeight(.semibold)
-                    Text("Metadata tool bundled with Photomuri")
+                        .font(.headline)
+
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                        GridRow {
+                            Text("Bundled Version").fontWeight(.medium)
+                            Text(exifToolVersion).textSelection(.enabled)
+                        }
+                        GridRow {
+                            Text("Author").fontWeight(.medium)
+                            Text("Phil Harvey")
+                        }
+                        GridRow {
+                            Text("Copyright").fontWeight(.medium)
+                            Text("Copyright 2003–2026, Phil Harvey")
+                        }
+                        GridRow {
+                            Text("License").fontWeight(.medium)
+                            Text("Perl Artistic License 1.0 or GNU GPL v1+")
+                        }
+                    }
+                    .font(.callout)
+
+                    Text("Reads and updates photo, RAW, and video capture metadata completely offline. Bundled unmodified under the Perl Artistic License 1.0.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 16) {
+                        Link("ExifTool Website", destination: URL(string: "https://exiftool.org/")!)
+                        Link("Perl Licenses", destination: URL(string: "https://dev.perl.org/licenses/")!)
+                    }
+                    .font(.callout)
+                }
+
+                Divider()
+
+                // 2. Perl
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Perl 5 Runtime")
+                        .font(.headline)
+
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                        GridRow {
+                            Text("Bundled Runtime").fontWeight(.medium)
+                            Text(ExifToolBundleLocator.locate(in: .main)?.usesBundledPerl == true
+                                 ? "Standalone Perl 5.40.2 (arm64)"
+                                 : "System Perl fallback")
+                        }
+                        GridRow {
+                            Text("Copyright").fontWeight(.medium)
+                            Text("Copyright 1987–2025, Larry Wall and the Perl 5 Porters")
+                        }
+                        GridRow {
+                            Text("License").fontWeight(.medium)
+                            Text("Perl Artistic License 1.0 or GNU GPL v1+")
+                        }
+                    }
+                    .font(.callout)
+
+                    Text("Bundled as a self-contained arm64 helper under the Perl Artistic License 1.0 so ExifTool runs without relying on macOS /usr/bin/perl.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 16) {
+                        Link("Perl Website", destination: URL(string: "https://www.perl.org/")!)
+                        Link("Artistic License 1.0", destination: URL(string: "https://dev.perl.org/licenses/artistic.html")!)
+                    }
+                    .font(.callout)
+                }
+
+                Divider()
+
+                // 3. GeoNames
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("GeoNames City Data")
+                        .font(.headline)
+
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                        GridRow {
+                            Text("Source").fontWeight(.medium)
+                            Text("GeoNames cities15000 & countryInfo (modified subset)")
+                        }
+                        GridRow {
+                            Text("License").fontWeight(.medium)
+                            Text("Creative Commons Attribution 4.0 (CC BY 4.0)")
+                        }
+                    }
+                    .font(.callout)
+
+                    Text("Provides offline bilingual city and country search for capture time-zone selection. Historical time-zone and DST rules are supplied by macOS.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 16) {
+                        Link("GeoNames Website", destination: URL(string: "https://www.geonames.org/")!)
+                        Link("CC BY 4.0 License", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                    }
+                    .font(.callout)
                 }
             }
-
-            Label {
-                Text(
-                    "Thank you to the developers and contributors of ExifTool and Perl for making them free software and permitting " +
-                    "modification and redistribution under their licenses."
-                )
-            } icon: {
-                Image(systemName: "heart.fill")
-                    .foregroundStyle(.pink)
-            }
-            .font(.callout)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 10) {
-                GridRow {
-                    Text("Bundled Version")
-                        .fontWeight(.medium)
-                    Text(version)
-                        .textSelection(.enabled)
-                }
-                GridRow {
-                    Text("Developer")
-                        .fontWeight(.medium)
-                    Text("Phil Harvey")
-                }
-                GridRow {
-                    Text("Copyright")
-                        .fontWeight(.medium)
-                    Text("Copyright 2003–2026, Phil Harvey")
-                }
-                GridRow {
-                    Text("License")
-                        .fontWeight(.medium)
-                    Text("Same terms as Perl itself")
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("License Details")
-                    .font(.headline)
-
-                Text(
-                    "ExifTool is distributed under the same terms as Perl itself. Perl 5 retains the copyright of Larry Wall and " +
-                    "its contributors and is free software that may be redistributed or modified under either of " +
-                    "the following licenses:"
-                )
-                .fixedSize(horizontal: false, vertical: true)
-
-                Text("• GNU General Public License, version 1 or later\n• Perl Artistic License")
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(
-                    "Copyright notices and the terms of the chosen license must still be followed. " +
-                    "See the official license texts linked below for the exact rights and obligations."
-                )
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .font(.callout)
-
-            HStack(spacing: 16) {
-                Link(
-                    "ExifTool Website",
-                    destination: URL(string: "https://exiftool.org/")!
-                )
-                Link(
-                    "Perl Licenses",
-                    destination: URL(string: "https://dev.perl.org/licenses/")!
-                )
-            }
-
-            Text(
-                "ExifTool reads and updates photo, RAW and video metadata. " +
-                "Photomuri bundles a tested version that works without an internet connection."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
+            .padding(24)
         }
-        .padding(24)
-        }
-        .frame(width: 620, height: 560)
+        .frame(width: 640, height: 600)
         .task {
             let loaded = await Task.detached(priority: .utility) {
                 Self.bundledExifToolVersion()
             }.value
-            version = loaded ?? "Unavailable"
+            exifToolVersion = loaded ?? "Unavailable"
         }
     }
 
@@ -521,10 +567,10 @@ private struct ExifToolInformationView: View {
 
         let process = Process()
         let outputPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.executableURL = exifTool.perlExecutableURL
         process.arguments = [exifTool.executableURL.path, "-ver"]
         process.environment = ProcessInfo.processInfo.environment.merging(
-            ["PERL5LIB": exifTool.libraryURL.path]
+            ["PERL5LIB": exifTool.perl5Lib, "PERL_BADLANG": "0"]
         ) { _, bundledValue in bundledValue }
         process.standardOutput = outputPipe
         process.standardError = FileHandle.nullDevice

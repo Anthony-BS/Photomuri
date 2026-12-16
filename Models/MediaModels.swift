@@ -159,11 +159,24 @@ enum MediaKind: String, Codable, CaseIterable {
     }
 }
 
-/// Shared bundled ExifTool executable and Perl library locator.
+/// Shared bundled ExifTool executable and Perl runtime locator.
 nonisolated enum ExifToolBundleLocator {
     struct Locations {
         let executableURL: URL
         let libraryURL: URL
+        let perlExecutableURL: URL
+        let perlLibraryURL: URL?
+
+        var perl5Lib: String {
+            if let perlLibraryURL {
+                return "\(libraryURL.path):\(perlLibraryURL.path)"
+            }
+            return libraryURL.path
+        }
+
+        var usesBundledPerl: Bool {
+            perlLibraryURL != nil
+        }
     }
 
     static func locate(in bundle: Bundle = .main, fileManager: FileManager = .default) -> Locations? {
@@ -180,7 +193,55 @@ nonisolated enum ExifToolBundleLocator {
         guard fileManager.fileExists(atPath: libraryURL.path) else {
             return nil
         }
-        return Locations(executableURL: executableURL, libraryURL: libraryURL)
+
+        // Prefer Photomuri's bundled standalone arm64 Perl runtime (Contents/MacOS/photomuri-perl
+        // + Contents/Resources/Perl/lib) so the app never depends on macOS /usr/bin/perl.
+        // Note: Contents/MacOS/photomuri-perl is signed with com.apple.security.inherit=true for
+        // Mac App Store App Sandbox compliance; macOS only permits spawning an inherit-entitled
+        // helper from a sandboxed parent (APP_SANDBOX_CONTAINER_ID set). Unsandboxed standalone
+        // CLI test binaries may override via PHOTOMURI_PERL_EXECUTABLE (e.g. Helpers/photomuri-perl)
+        // or fall back to /usr/bin/perl.
+        let bundledPerlLibURL = bundle.url(
+            forResource: "lib",
+            withExtension: nil,
+            subdirectory: "Perl"
+        )
+        let env = ProcessInfo.processInfo.environment
+        if let overridePath = env["PHOTOMURI_PERL_EXECUTABLE"],
+           !overridePath.isEmpty,
+           let bundledPerlLibURL,
+           fileManager.isExecutableFile(atPath: overridePath),
+           fileManager.fileExists(atPath: bundledPerlLibURL.path) {
+            return Locations(
+                executableURL: executableURL,
+                libraryURL: libraryURL,
+                perlExecutableURL: URL(fileURLWithPath: overridePath),
+                perlLibraryURL: bundledPerlLibURL
+            )
+        }
+
+        let isSandboxedProcess = env["APP_SANDBOX_CONTAINER_ID"] != nil
+        let bundledPerlURL = bundle.url(forAuxiliaryExecutable: "photomuri-perl")
+        if isSandboxedProcess,
+           let bundledPerlURL,
+           let bundledPerlLibURL,
+           fileManager.isExecutableFile(atPath: bundledPerlURL.path),
+           fileManager.fileExists(atPath: bundledPerlLibURL.path) {
+            return Locations(
+                executableURL: executableURL,
+                libraryURL: libraryURL,
+                perlExecutableURL: bundledPerlURL,
+                perlLibraryURL: bundledPerlLibURL
+            )
+        }
+
+        // Fallback for unsandboxed standalone CLI test harnesses.
+        return Locations(
+            executableURL: executableURL,
+            libraryURL: libraryURL,
+            perlExecutableURL: URL(fileURLWithPath: "/usr/bin/perl"),
+            perlLibraryURL: nil
+        )
     }
 }
 

@@ -11,6 +11,17 @@ ExifTool is free software distributed under the same terms as Perl itself, eithe
 - [ExifTool website](https://exiftool.org/)
 - [Perl licenses](https://dev.perl.org/licenses/)
 
+## Perl
+
+Bundled standalone runtime version: 5.40.2 (arm64, statically linked XS modules, built via `Scripts/build-bundled-perl.sh` from official CPAN source).
+
+Copyright 1987–2025, Larry Wall and the Perl 5 Porters.
+
+Perl 5 is free software dual-licensed under the GNU General Public License (version 1 or later) and the Artistic License 1.0. Photomuri bundles Perl under the Artistic License 1.0 so ExifTool runs without relying on macOS `/usr/bin/perl`.
+
+- [Perl website](https://www.perl.org/)
+- [Perl Artistic License 1.0](https://dev.perl.org/licenses/artistic.html)
+
 ## GeoNames
 
 The offline city search subset is derived from GeoNames cities15000 and countryInfo data, retrieved October 12, 2026, and modified for Photomuri with selected cities and additional English/Korean aliases.

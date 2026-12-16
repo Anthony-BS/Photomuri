@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Photomuri — Photo &amp; Video Organizer for Mac</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --surface: #f5f5f7;
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --accent: #0071e3;
+      --border: #d2d2d7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161618;
+        --surface: #222225;
+        --text: #f5f5f7;
+        --muted: #a1a1a6;
+        --accent: #2997ff;
+        --border: #38383d;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    main {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 56px 24px 72px;
+    }
+    h1 { font-size: 2.3rem; margin: 0 0 10px; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 1.1rem; margin: 0 0 24px; }
+    .nav {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 32px;
+    }
+    .btn {
+      display: inline-block;
+      padding: 9px 16px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 500;
+      font-size: 0.95rem;
+    }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn:hover { opacity: 0.88; }
+    .hero img {
+      width: 100%;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+      margin-bottom: 32px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 16px;
+      margin: 24px 0;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .card h3 { margin: 0 0 6px; font-size: 1.05rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Photomuri</h1>
+    <p class="subtitle">Native macOS photo, RAW &amp; video organizer — 100% offline for Apple Silicon (macOS 15.0+).</p>
+
+    <div class="nav">
+      <a class="btn primary" href="support.html">Support &amp; FAQ</a>
+      <a class="btn" href="privacy.html">Privacy Policy</a>
+      <a class="btn" href="https://github.com/Anthony-BS/Photomuri">GitHub Repository</a>
+    </div>
+
+    <div class="hero">
+      <img src="images/photomuri-screenshot.jpg" alt="Photomuri main window on macOS">
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Capture-Time Renaming</h3>
+        <p>Rename photos, RAW files, and videos with custom templates and per-shot sequences.</p>
+      </div>
+      <div class="card">
+        <h3>Travel Time Zones</h3>
+        <p>Review recorded offsets, search cities offline, and update EXIF, RAW, and video metadata.</p>
+      </div>
+      <div class="card">
+        <h3>HEIC &amp; AVIF Conversion</h3>
+        <p>Hardware-accelerated conversion that automatically preserves EXIF capture dates.</p>
+      </div>
+      <div class="card">
+        <h3>Safe &amp; Reversible</h3>
+        <p>Preserve Originals mode plus one-click Restore in the completion window before closing.</p>
+      </div>
+    </div>
+
+    <footer>
+      <span>Copyright © 2026 Bosung Kim (BYAstra).</span>
+      <span><a href="support.html">Support</a> · <a href="privacy.html">Privacy Policy</a></span>
+    </footer>
+  </main>
+</body>
+</html>
